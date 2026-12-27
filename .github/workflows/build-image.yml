@@ -48,6 +48,8 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: .
+          provenance: false
+          sbom: false
           platforms: linux/${{ matrix.arch }}
           push: true
           build-args: |
