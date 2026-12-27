@@ -1,6 +1,5 @@
 name: Build and push dual-arch image to Aliyun ACR
 
-# 触发：手动运行并填 OpenClaw 版本号；或推送 v* 标签
 on:
   workflow_dispatch:
     inputs:
@@ -13,13 +12,23 @@ on:
 
 env:
   IMAGE_REPO: crpi-wwpcz74kapvboxgq.cn-shenzhen.personal.cr.aliyuncs.com/jimi-pro/jimi-agent
+  ACR_REGISTRY: crpi-wwpcz74kapvboxgq.cn-shenzhen.personal.cr.aliyuncs.com
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    outputs:
+      ver: ${{ steps.ver.outputs.ver }}
     steps:
       - uses: actions/checkout@v4
-
       - name: Resolve version
         id: ver
         run: |
@@ -28,27 +37,38 @@ jobs:
           else
             echo "ver=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           fi
-
-      - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
-
       - name: Login to Aliyun ACR
         uses: docker/login-action@v3
         with:
-          registry: crpi-wwpcz74kapvboxgq.cn-shenzhen.personal.cr.aliyuncs.com
+          registry: ${{ env.ACR_REGISTRY }}
           username: ${{ secrets.ACR_USERNAME }}
           password: ${{ secrets.ACR_PASSWORD }}
-
-      - name: Build and push (amd64 + arm64, one tag)
+      - name: Build and push native
         uses: docker/build-push-action@v6
         with:
           context: .
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/${{ matrix.arch }}
           push: true
           build-args: |
             OPENCLAW_VER=${{ steps.ver.outputs.ver }}
             USE_CN_MIRROR=0
             UPSTREAM_REGISTRY=ghcr.io
-          tags: |
-            ${{ env.IMAGE_REPO }}:${{ steps.ver.outputs.ver }}
-            ${{ env.IMAGE_REPO }}:latest
+          tags: ${{ env.IMAGE_REPO }}:${{ steps.ver.outputs.ver }}-${{ matrix.arch }}
+
+  manifest:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - name: Login to Aliyun ACR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.ACR_REGISTRY }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+      - name: Merge into one dual-arch tag
+        run: |
+          VER="${{ needs.build.outputs.ver }}"
+          docker buildx imagetools create -t "${IMAGE_REPO}:${VER}" -t "${IMAGE_REPO}:latest" "${IMAGE_REPO}:${VER}-amd64" "${IMAGE_REPO}:${VER}-arm64"
+          docker buildx imagetools inspect "${IMAGE_REPO}:${VER}"
