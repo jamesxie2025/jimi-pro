@@ -1,0 +1,62 @@
+# ==============================================================================
+# 吉米·智驱 v1 (jimi-pro) — macOS / Linux（单层满血版，客户与自用完全同构）
+# 版本号唯一来源：.env 的 IMAGE_TAG。
+#   • 客户默认：.env 填阿里云 ACR 的 IMAGE_REPO，./run.sh 直接 pull + up
+#   • 本地构建：./run.sh --build（build 节仅本地编译时生效，pull 后 up 不触发编译）
+# ==============================================================================
+services:
+  jimi-agent-pro:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        OPENCLAW_VER: ${IMAGE_TAG:?IMAGE_TAG missing in .env}
+        UPSTREAM_REGISTRY: ${UPSTREAM_REGISTRY:-ghcr.io}
+        USE_CN_MIRROR: ${USE_CN_MIRROR:-1}
+    image: ${IMAGE_REPO:-jimi-agent-pro}:${IMAGE_TAG:?IMAGE_TAG missing in .env}
+    container_name: jimi-agent-pro
+    hostname: jimi-agent-pro
+    user: "root"
+    restart: unless-stopped
+    stop_grace_period: 30s
+    mem_limit: ${MEM_LIMIT:-16g}
+    mem_reservation: ${MEM_RESERVATION:-2g}
+    env_file:
+      - .env
+    environment:
+      - TZ=Asia/Shanghai
+      - HOME=/root
+      - NODE_OPTIONS=${NODE_OPTIONS:-}
+      - OPENCLAW_GATEWAY_BIND=${OPENCLAW_GATEWAY_BIND:-lan}
+      - HOST_USER=${USER:-root}
+      - HOST_HOME=${HOME:-/root}
+    ports:
+      - "127.0.0.1:18789:18789"
+    volumes:
+      # 持久化配置、记忆、技能、工作区（不要删除）
+      - ./.openclaw:/root/.openclaw
+      # Antigravity CLI (agy) 登录态与配置持久化（缺了它 agy 找不到登录态）
+      - ./.openclaw/agy/gemini:/root/.gemini
+      - ./.openclaw/agy/config:/root/.config/antigravity
+      - ./.openclaw/agy/local:/root/.local/share/antigravity
+      # 容器内 SSH 密钥跨重建保留（不自动写宿主机 authorized_keys）
+      - ./.openclaw/ssh:/root/.ssh
+      # 宿主机主目录
+      - ${HOME:-/root}:/host
+      # Docker Socket
+      - /var/run/docker.sock:/var/run/docker.sock
+      # 客户素材 / 项目文件
+      - ./Materials:/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "-o", "/dev/null", "http://127.0.0.1:18789/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

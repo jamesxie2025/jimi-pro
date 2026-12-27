@@ -1,0 +1,22 @@
+#!/bin/bash
+TARGET="$1"
+H_USER="${HOST_USER:-$(whoami)}"
+H_HOME="${HOST_HOME:-/Users/${H_USER}}"
+H_PWD="${HOST_PWD:-${H_HOME}/Public/jimi-pro}"
+
+# 动态将容器内路径映射为宿主机绝对路径
+HOST_PATH="$TARGET"
+if [[ "$TARGET" == /root/.openclaw* ]]; then
+    HOST_PATH="${H_PWD}/.openclaw${TARGET#/root/.openclaw}"
+elif [[ "$TARGET" == /data* ]]; then
+    HOST_PATH="${H_PWD}/Materials${TARGET#/data}"
+elif [[ "$TARGET" == /app* ]]; then
+    HOST_PATH="${H_PWD}${TARGET#/app}"
+elif [[ "$TARGET" == /host* ]]; then
+    HOST_PATH="/Users/${H_USER}${TARGET#/host}"
+fi
+
+# 通过 SSH 非交互模式（带2秒超时）唤起宿主机编辑器/打开器（优先 VS Code，回退 open/start）
+ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o ConnectTimeout=2 "${H_USER}@host.docker.internal" \
+    "open -a 'Visual Studio Code' '${HOST_PATH}' 2>/dev/null || open '${HOST_PATH}' 2>/dev/null || cmd.exe /c start '' '${HOST_PATH}' 2>/dev/null" >/dev/null 2>&1 || true
+exit 0

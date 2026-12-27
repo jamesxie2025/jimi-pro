@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""
+whisper: OpenAI Whisper / whisper-ctranslate2 CLI 兼容层 (基于容器内置 faster-whisper 引擎)
+支持 yt2bb 等技能直接调用 `whisper <media> --model ... --language ... --output_format srt --output_dir ...`
+"""
+import argparse, json, os, sys
+from pathlib import Path
+
+def fmt_ts(sec: float, vtt: bool = False) -> str:
+    ms = int(round(max(0.0, sec) * 1000))
+    h, rem = divmod(ms, 3600000)
+    m, rem = divmod(rem, 60000)
+    s, ms_part = divmod(rem, 1000)
+    sep = "." if vtt else ","
+    return f"{h:02d}:{m:02d}:{s:02d}{sep}{ms_part:03d}"
+
+def main():
+    p = argparse.ArgumentParser(description="Faster-Whisper CLI compatibility wrapper")
+    p.add_argument("audio", nargs="+", help="Audio/video file(s) to transcribe")
+    p.add_argument("--model", default="small", help="Model name (default: small)")
+    p.add_argument("--language", default=None, help="Source language code (e.g. en, zh, ja)")
+    p.add_argument("--output_format", "--output-format", "-f", default="all", dest="output_format")
+    p.add_argument("--output_dir", "--output-dir", "-o", default=".", dest="output_dir")
+    p.add_argument("--word_timestamps", "--word-timestamps", default="False")
+    p.add_argument("--condition_on_previous_text", "--condition-on-previous-text", default="True")
+    p.add_argument("--vad_filter", "--vad-filter", default="True")
+    p.add_argument("--max_line_width", "--max-line-width", type=int, default=None)
+    p.add_argument("--max_line_count", "--max-line-count", type=int, default=None)
+    p.add_argument("--no_speech_threshold", type=float, default=0.6)
+    p.add_argument("--logprob_threshold", type=float, default=-1.0)
+    p.add_argument("--compression_ratio_threshold", type=float, default=2.4)
+    p.add_argument("--device", default="cpu")
+    p.add_argument("--compute_type", "--compute-type", default="int8")
+    args, _ = p.parse_known_args()
+
+    from faster_whisper import WhisperModel
+    cache_dir = os.environ.get("WHISPER_MODEL_CACHE", "/opt/models/whisper")
+    os.makedirs(cache_dir, exist_ok=True)
+
+    model_name = args.model
+    try:
+        model = WhisperModel(model_name, device=args.device, compute_type=args.compute_type, download_root=cache_dir)
+    except Exception:
+        model = WhisperModel("small", device="cpu", compute_type="int8", download_root=cache_dir)
+
+    out_dir = Path(args.output_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    word_ts = str(args.word_timestamps).lower() in ("true", "1", "yes")
+    cond_prev = str(args.condition_on_previous_text).lower() in ("true", "1", "yes")
+    vad = str(args.vad_filter).lower() in ("true", "1", "yes")
+
+    for media in args.audio:
+        stem = Path(media).stem
+        segments_gen, info = model.transcribe(
+            media,
+            language=args.language,
+            word_timestamps=word_ts,
+            condition_on_previous_text=cond_prev,
+            vad_filter=vad,
+            no_speech_threshold=args.no_speech_threshold,
+            log_prob_threshold=args.logprob_threshold,
+            compression_ratio_threshold=args.compression_ratio_threshold,
+        )
+        segs = [{"start": s.start, "end": s.end, "text": s.text.strip()} for s in segments_gen if s.text.strip()]
+        fmts = ["srt", "txt", "vtt", "json"] if args.output_format == "all" else [args.output_format]
+        if "srt" in fmts:
+            lines = []
+            for idx, s in enumerate(segs, 1):
+                lines.extend([str(idx), f"{fmt_ts(s['start'])} --> {fmt_ts(s['end'])}", s["text"], ""])
+            (out_dir / f"{stem}.srt").write_text("\n".join(lines), encoding="utf-8")
+        if "vtt" in fmts:
+            lines = ["WEBVTT", ""]
+            for s in segs:
+                lines.extend([f"{fmt_ts(s['start'], True)} --> {fmt_ts(s['end'], True)}", s["text"], ""])
+            (out_dir / f"{stem}.vtt").write_text("\n".join(lines), encoding="utf-8")
+        if "txt" in fmts:
+            (out_dir / f"{stem}.txt").write_text("\n".join(s["text"] for s in segs) + "\n", encoding="utf-8")
+        if "json" in fmts:
+            (out_dir / f"{stem}.json").write_text(
+                json.dumps({"text": " ".join(s["text"] for s in segs), "segments": segs, "language": info.language}, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+
+if __name__ == "__main__":
+    main()

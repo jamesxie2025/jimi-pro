@@ -1,0 +1,19 @@
+# 个人密钥与运行态数据（严禁提交到 GitHub）
+.env
+.env.local
+.env.*.local
+.openclaw/
+
+# 个人素材、本地桥接与非镜像目录
+Materials/
+adobe-bridge/
+openclaw-sidebar/
+skills/
+
+# 系统垃圾与备份文件
+.DS_Store
+*.bak*
+.vscode/
+OPENCLAW-MODIFY-TASK.md
+
+# 注意：bin/ 未被忽略，因为 Dockerfile 需要 COPY bin/ /usr/local/bin/

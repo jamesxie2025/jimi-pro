@@ -1,0 +1,21 @@
+可选工具包（不进 core 镜像；用到时在容器内装一次，装进挂载卷缓存后长期可用）
+装法示例（容器内）：
+  uv pip install --system --break-system-packages --index-url https://mirrors.aliyun.com/pypi/simple/ <包名>
+
+[视觉/OCR 包]  人脸一致性、抠图、OCR（最重，约 1.5GB+）
+  torch torchvision easyocr insightface rembg[cli] mediapipe onnxruntime
+  paddlepaddle paddleocr        # 仅 amd64；与 easyocr 二选一即可
+
+[视频包]  动画、声学分析、分镜
+  manim librosa scenedetect moviepy av
+  faster-whisper 模型：首次用时经 hf-mirror.com 自动下载（small 约 500MB）
+
+[数据/金融包]
+  scipy scikit-learn lightgbm statsmodels matplotlib seaborn pyecharts
+  akshare yfinance pandas-ta-classic chinesecalendar
+
+[文档/知识库包]
+  docling unstructured[pdf] chromadb weasyprint reportlab cairosvg svglib
+
+[数据库包]
+  SQLAlchemy psycopg2-binary
