@@ -77,6 +77,9 @@ export IMAGE_TAG="$TAG"
 IMAGE_REPO=$(grep "^IMAGE_REPO=" .env | head -1 | cut -d= -f2- | tr -d "\"'\r " || true)
 IMAGE_REPO="${IMAGE_REPO:-jimi-agent-pro}"
 export IMAGE_REPO
+export HOST_USER="${USER:-$(whoami)}"
+export HOST_HOME="${HOME:-/root}"
+export HOST_PWD="${ROOT_DIR}"
 
 if [ "$FORCE_BUILD" = "1" ]; then
   # 本地构建模式：上游镜像源探测（ghcr 直连不通时切南大镜像）
@@ -117,9 +120,10 @@ for _ in $(seq 1 60); do
     break
   fi
   STATUS=$(docker inspect --format '{{.State.Status}}' jimi-agent-pro 2>/dev/null || echo unknown)
-  if [ "$STATUS" = "exited" ] || [ "$STATUS" = "dead" ]; then
+  RESTARTS=$(docker inspect --format '{{.RestartCount}}' jimi-agent-pro 2>/dev/null || echo 0)
+  if [ "$STATUS" = "exited" ] || [ "$STATUS" = "dead" ] || { [ "$STATUS" = "restarting" ] && [ "${RESTARTS:-0}" -ge 2 ]; }; then
     echo ""
-    echo "容器异常退出，最近日志："
+    echo "容器异常（status=${STATUS}, restarts=${RESTARTS}），最近日志："
     docker compose logs --tail 40
     exit 1
   fi

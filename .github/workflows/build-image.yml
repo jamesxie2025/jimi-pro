@@ -12,6 +12,10 @@ on:
   schedule:
     - cron: "0 3 * * 1"
 
+concurrency:
+  group: build-image-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   IMAGE_REPO: crpi-wwpcz74kapvboxgq.cn-shenzhen.personal.cr.aliyuncs.com/jimi-pro/jimi-agent
   ACR_REGISTRY: crpi-wwpcz74kapvboxgq.cn-shenzhen.personal.cr.aliyuncs.com
@@ -26,25 +30,44 @@ jobs:
       - name: Resolve version
         id: ver
         run: |
+          set -euo pipefail
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "ver=${{ inputs.openclaw_ver }}" >> "$GITHUB_OUTPUT"
+            VER="${{ inputs.openclaw_ver }}"
           elif [ "${{ github.event_name }}" = "schedule" ]; then
-            TAG=$(curl -s https://api.github.com/repos/openclaw/openclaw/releases/latest | python3 -c "import sys,json;print(json.load(sys.stdin)['tag_name'])")
-            echo "ver=${TAG#v}" >> "$GITHUB_OUTPUT"
+            TAG=$(curl -fsSL https://api.github.com/repos/openclaw/openclaw/releases/latest \
+              | python3 -c "import sys,json; print(json.load(sys.stdin)['tag_name'])")
+            VER="${TAG#v}"
           else
-            echo "ver=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+            VER="${GITHUB_REF_NAME#v}"
           fi
+          if [ -z "$VER" ]; then
+            echo "::error::Resolved OpenClaw version is empty"
+            exit 1
+          fi
+          echo "Resolved version: $VER"
+          echo "ver=${VER}" >> "$GITHUB_OUTPUT"
+
       - name: Skip if already built (schedule only)
         id: check
         run: |
+          set -euo pipefail
           if [ "${{ github.event_name }}" != "schedule" ]; then
             echo "skip=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           VER="${{ steps.ver.outputs.ver }}"
-          TOKEN=$(curl -s "https://dockerauth.cn-hangzhou.aliyuncs.com/auth?service=registry.aliyuncs.com:cn-shenzhen:26842&scope=repository:jimi-pro/jimi-agent:pull" | python3 -c "import sys,json;print(json.load(sys.stdin).get('token',''))")
-          CODE=$(curl -s -o /dev/null -w "%{http_code}" -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.oci.image.index.v1+json" "https://${ACR_REGISTRY}/v2/jimi-pro/jimi-agent/manifests/${VER}")
+          TOKEN=$(curl -fsSL "https://dockerauth.cn-hangzhou.aliyuncs.com/auth?service=registry.aliyuncs.com:cn-shenzhen:26842&scope=repository:jimi-pro/jimi-agent:pull" \
+            | python3 -c "import sys,json; print(json.load(sys.stdin).get('token',''))" || true)
+          if [ -n "$TOKEN" ]; then
+            CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+              -H "Authorization: Bearer $TOKEN" \
+              -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
+              "https://${ACR_REGISTRY}/v2/jimi-pro/jimi-agent/manifests/${VER}" || true)
+          else
+            CODE="000"
+          fi
           if [ "$CODE" = "200" ]; then
+            echo "Version ${VER} already exists in ACR — skipping build."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
@@ -79,6 +102,8 @@ jobs:
           sbom: false
           platforms: linux/${{ matrix.arch }}
           push: true
+          cache-from: type=gha,scope=jimi-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=jimi-${{ matrix.arch }}
           build-args: |
             OPENCLAW_VER=${{ needs.prepare.outputs.ver }}
             USE_CN_MIRROR=0
@@ -98,6 +123,11 @@ jobs:
           password: ${{ secrets.ACR_PASSWORD }}
       - name: Merge into one dual-arch tag
         run: |
+          set -euo pipefail
           VER="${{ needs.prepare.outputs.ver }}"
-          docker buildx imagetools create -t "${IMAGE_REPO}:${VER}" -t "${IMAGE_REPO}:latest" "${IMAGE_REPO}:${VER}-amd64" "${IMAGE_REPO}:${VER}-arm64"
+          docker buildx imagetools create \
+            -t "${IMAGE_REPO}:${VER}" \
+            -t "${IMAGE_REPO}:latest" \
+            "${IMAGE_REPO}:${VER}-amd64" \
+            "${IMAGE_REPO}:${VER}-arm64"
           docker buildx imagetools inspect "${IMAGE_REPO}:${VER}"

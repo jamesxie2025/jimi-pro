@@ -1,8 +1,10 @@
 # ==============================================================================
-# 吉米·智驱 v1 (jimi-pro) — macOS / Linux（单层满血版，客户与自用完全同构）
+# 吉米·智驱 v1 (jimi-pro) — 跨平台满血版（macOS / Linux / Windows 同构）
 # 版本号唯一来源：.env 的 IMAGE_TAG。
 #   • 客户默认：.env 填阿里云 ACR 的 IMAGE_REPO，./run.sh 直接 pull + up
 #   • 本地构建：./run.sh --build（build 节仅本地编译时生效，pull 后 up 不触发编译）
+#   • 首次空目录启动：镜像内 jimi-entrypoint.sh 自动调用 `openclaw setup --baseline`
+#     生成 .openclaw/openclaw.json，避免 Windows / 新机器因缺配置循环重启。
 # ==============================================================================
 services:
   jimi-agent-pro:
@@ -19,17 +21,21 @@ services:
     user: "root"
     restart: unless-stopped
     stop_grace_period: 30s
-    mem_limit: ${MEM_LIMIT:-16g}
+    mem_limit: ${MEM_LIMIT:-8g}
     mem_reservation: ${MEM_RESERVATION:-2g}
     env_file:
       - .env
     environment:
       - TZ=Asia/Shanghai
       - HOME=/root
+      - NODE_MEM_LIMIT=${NODE_MEM_LIMIT:-6144}
       - NODE_OPTIONS=${NODE_OPTIONS:-}
+      - FFMPEG_THREADS=${FFMPEG_THREADS:-4}
+      - MAX_PAYLOAD_SIZE=${MAX_PAYLOAD_SIZE:-200M}
       - OPENCLAW_GATEWAY_BIND=${OPENCLAW_GATEWAY_BIND:-lan}
-      - HOST_USER=${USER:-root}
-      - HOST_HOME=${HOME:-/root}
+      - HOST_USER=${HOST_USER:-${USER:-root}}
+      - HOST_HOME=${HOST_HOME:-${HOME:-/root}}
+      - HOST_PWD=${HOST_PWD:-}
     ports:
       - "127.0.0.1:18789:18789"
     volumes:
@@ -41,8 +47,8 @@ services:
       - ./.openclaw/agy/local:/root/.local/share/antigravity
       # 容器内 SSH 密钥跨重建保留（不自动写宿主机 authorized_keys）
       - ./.openclaw/ssh:/root/.ssh
-      # 宿主机主目录
-      - ${HOME:-/root}:/host
+      # 宿主机主目录（Windows 可在 .env 中显式设置 HOST_HOME=C:/Users/<用户名>）
+      - ${HOST_HOME:-${HOME:-/root}}:/host
       # Docker Socket
       - /var/run/docker.sock:/var/run/docker.sock
       # 客户素材 / 项目文件
