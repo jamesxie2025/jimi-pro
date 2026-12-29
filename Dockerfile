@@ -33,7 +33,8 @@ RUN export HTTP_PROXY= HTTPS_PROXY= http_proxy= https_proxy= && \
     if [ "${USE_CN_MIRROR}" = "1" ]; then \
       find /etc/apt/ -type f -exec sed -i -E "s@https?://(deb.debian.org|mirrors.aliyun.com|mirrors.tuna.tsinghua.edu.cn)@http://mirrors.ustc.edu.cn@g" {} + ; \
     fi && \
-    apt-get update && apt-get install -y --no-install-recommends \
+    apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 update && \
+    apt-get -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3 install -y --no-install-recommends \
     python3 python3-pip python3-venv \
     wget curl zip unzip jq procps openssh-client ca-certificates \
     ffmpeg imagemagick pandoc poppler-utils \
@@ -71,7 +72,7 @@ RUN raw_arch=$(dpkg --print-architecture) && \
      chmod 0755 /usr/local/bin/duckdb) || echo "duckdb CLI 跳过" && \
     rm -f /tmp/duckdb.zip && \
     (export HTTP_PROXY= HTTPS_PROXY= http_proxy= https_proxy= && \
-     curl --noproxy "*" --retry 3 --retry-delay 3 -fsSL https://jimeng.jianying.com/cli | bash) \
+     curl --noproxy "*" --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 3 -fsSL https://jimeng.jianying.com/cli | bash) \
      || echo "dreamina CLI 跳过（非致命）" && \
     if [ -f /root/.local/bin/dreamina ]; then \
       install -m 0755 /root/.local/bin/dreamina /usr/local/bin/dreamina && \
@@ -81,7 +82,7 @@ RUN raw_arch=$(dpkg --print-architecture) && \
 # --- Antigravity CLI (agy)：原生 antigravity 插件驱动它，登录态在 .openclaw/agy
 # 直接装到 /usr/local/bin（单份二进制，避免 /root/.local/bin 与 /usr/local/bin 重复占 700MB 及自更新分裂）
 # 非致命：装不上只警告，构建不失败；装好后 agy 在 PATH 里供插件调用。
-RUN (curl -fsSL --retry 3 --retry-delay 3 https://antigravity.google/cli/install.sh | bash -s -- -d /usr/local/bin && \
+RUN (curl -fsSL --connect-timeout 15 --max-time 180 --retry 3 --retry-delay 3 https://antigravity.google/cli/install.sh | bash -s -- -d /usr/local/bin && \
      rm -f /root/.local/bin/agy /usr/local/bin/agy.*.old && \
      chmod 0755 /usr/local/bin/agy) \
      || echo "agy CLI 跳过（非致命，antigravity 通道暂不可用）"
