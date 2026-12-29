@@ -9,7 +9,7 @@
 2. 只叠加一层 core 工具（国内镜像源）；重依赖走 `optional-packs.txt` 按需装。
 3. 技能不进镜像：放在 `skills/`，复制到 `.openclaw/workspace/skills/` 使用，
    客户需要哪套直接复制哪套。
-4. 版本号唯一来源：`.env` 的 `IMAGE_TAG`。升级改一处，`./run.sh --build`。
+4. 版本号唯一来源：`.env` 的 `IMAGE_TAG`。升级改一处，`./run.sh <版本号>`（本地重编用 `./run.sh --build`）。
 5. 客户版与 jimi 本人完全同构满血：root、/host 全盘、docker.sock、SSH
    宿主机控制全部保留，同一套文件。只差三点：密钥每户独立（首次启动
    生成）、个人数据不进包、客户从阿里云 ACR 拉预构建镜像。
@@ -22,7 +22,7 @@
 - 停止：`docker compose down`（数据在 `.openclaw/`，不丢）
 
 ## 目录
-- `Dockerfile` / `docker-compose.yml` / `.env` / `run.sh` — 运行时全部
+- `Dockerfile` / `docker-compose.yml` / `.env` / `run.sh` / `run.bat` / `run.ps1` / `INSTALL.md` — 运行时全部（Mac / Windows 统一包）
 - `.openclaw/` — 配置、记忆、技能、工作区（持久化，勿删）
 - `skills/` — 技能源头（复制使用，不进镜像）
 - `bin/` — video-qc / whisper / dreamina-safe / xdg-open

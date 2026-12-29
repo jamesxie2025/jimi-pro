@@ -94,14 +94,13 @@ if [ "$FORCE_BUILD" = "1" ]; then
     fi
   fi
   export UPSTREAM_REGISTRY
-  docker compose up -d --build
+  docker compose build
 else
   # 客户默认模式：从镜像仓库拉取预构建镜像后启动（不触发本地编译）
   if [[ "$IMAGE_REPO" == */* ]]; then
     docker compose pull
-    docker compose up -d --no-build
   elif docker image inspect "${IMAGE_REPO}:${TAG}" >/dev/null 2>&1; then
-    docker compose up -d --no-build
+    :
   else
     echo "未配置远程 IMAGE_REPO 且本地不存在镜像 ${IMAGE_REPO}:${TAG}。"
     echo "  • 客户使用：请在 .env 中填写阿里云 ACR 地址 IMAGE_REPO 后重试 ./run.sh"
@@ -109,6 +108,15 @@ else
     exit 1
   fi
 fi
+
+# --- 首次启动原生生成配置：空目录无 openclaw.json 时，启动前用镜像跑一次
+#     上游原生 setup --baseline（已有配置绝不触碰），再正常 up -------------
+if [ ! -s .openclaw/openclaw.json ]; then
+  echo "首次启动：未发现 .openclaw/openclaw.json，调用原生 setup --baseline 生成基线配置..."
+  docker compose run --rm --no-deps jimi-agent-pro node /app/openclaw.mjs setup --baseline
+fi
+
+docker compose up -d --no-build
 
 echo -n "等待网关就绪"
 READY=0

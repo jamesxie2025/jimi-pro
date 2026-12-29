@@ -3,7 +3,7 @@
 # 版本号唯一来源：.env 的 IMAGE_TAG。
 #   • 客户默认：.env 填阿里云 ACR 的 IMAGE_REPO，./run.sh 直接 pull + up
 #   • 本地构建：./run.sh --build（build 节仅本地编译时生效，pull 后 up 不触发编译）
-#   • 首次空目录启动：镜像内 jimi-entrypoint.sh 自动调用 `openclaw setup --baseline`
+#   • 首次空目录启动：run.sh / run.ps1 在 up 之前调用原生 `setup --baseline`
 #     生成 .openclaw/openclaw.json，避免 Windows / 新机器因缺配置循环重启。
 # ==============================================================================
 services:
@@ -29,7 +29,8 @@ services:
       - TZ=Asia/Shanghai
       - HOME=/root
       - NODE_MEM_LIMIT=${NODE_MEM_LIMIT:-6144}
-      - NODE_OPTIONS=${NODE_OPTIONS:-}
+      # NODE_MEM_LIMIT 拼入 NODE_OPTIONS；用户自填 NODE_OPTIONS 追加在后，同名参数以后者为准
+      - NODE_OPTIONS=--max-old-space-size=${NODE_MEM_LIMIT:-6144} --max-http-header-size=102400 ${NODE_OPTIONS:-}
       - FFMPEG_THREADS=${FFMPEG_THREADS:-4}
       - MAX_PAYLOAD_SIZE=${MAX_PAYLOAD_SIZE:-200M}
       - OPENCLAW_GATEWAY_BIND=${OPENCLAW_GATEWAY_BIND:-lan}

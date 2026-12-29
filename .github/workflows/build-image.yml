@@ -6,6 +6,11 @@ on:
       openclaw_ver:
         description: "OpenClaw version (e.g. 2026.12.21)"
         required: true
+      update_latest:
+        description: "Also update :latest tag (set false when rebuilding an older version)"
+        type: boolean
+        required: false
+        default: true
   push:
     tags:
       - "v*"
@@ -47,6 +52,14 @@ jobs:
           echo "Resolved version: $VER"
           echo "ver=${VER}" >> "$GITHUB_OUTPUT"
 
+      - name: Login to Aliyun ACR (schedule check)
+        if: github.event_name == 'schedule'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.ACR_REGISTRY }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
+
       - name: Skip if already built (schedule only)
         id: check
         run: |
@@ -56,17 +69,7 @@ jobs:
             exit 0
           fi
           VER="${{ steps.ver.outputs.ver }}"
-          TOKEN=$(curl -fsSL "https://dockerauth.cn-hangzhou.aliyuncs.com/auth?service=registry.aliyuncs.com:cn-shenzhen:26842&scope=repository:jimi-pro/jimi-agent:pull" \
-            | python3 -c "import sys,json; print(json.load(sys.stdin).get('token',''))" || true)
-          if [ -n "$TOKEN" ]; then
-            CODE=$(curl -s -o /dev/null -w "%{http_code}" \
-              -H "Authorization: Bearer $TOKEN" \
-              -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
-              "https://${ACR_REGISTRY}/v2/jimi-pro/jimi-agent/manifests/${VER}" || true)
-          else
-            CODE="000"
-          fi
-          if [ "$CODE" = "200" ]; then
+          if docker buildx imagetools inspect "${IMAGE_REPO}:${VER}" >/dev/null 2>&1; then
             echo "Version ${VER} already exists in ACR — skipping build."
             echo "skip=true" >> "$GITHUB_OUTPUT"
           else
@@ -125,9 +128,13 @@ jobs:
         run: |
           set -euo pipefail
           VER="${{ needs.prepare.outputs.ver }}"
+          UPDATE_LATEST="${{ github.event_name != 'workflow_dispatch' || inputs.update_latest }}"
+          TAG_ARGS=(-t "${IMAGE_REPO}:${VER}")
+          if [ "${UPDATE_LATEST}" = "true" ]; then
+            TAG_ARGS+=(-t "${IMAGE_REPO}:latest")
+          fi
           docker buildx imagetools create \
-            -t "${IMAGE_REPO}:${VER}" \
-            -t "${IMAGE_REPO}:latest" \
+            "${TAG_ARGS[@]}" \
             "${IMAGE_REPO}:${VER}-amd64" \
             "${IMAGE_REPO}:${VER}-arm64"
           docker buildx imagetools inspect "${IMAGE_REPO}:${VER}"

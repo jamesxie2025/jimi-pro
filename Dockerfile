@@ -2,9 +2,9 @@
 # ==============================================================================
 # 吉米·智驱 v1 (jimi-pro) — 原生优先、增强只做加法
 # 原则：
-#   1. 上游 OpenClaw 镜像原封不动：不删 extensions/docs，不打 dist 补丁；
-#      仅通过极简幂等包装入口（jimi-entrypoint.sh）在首次空目录启动时自动生成
-#      openclaw.json 基线并透传 NODE_MEM_LIMIT，绝不覆盖已有配置，最后 exec 上游入口。
+#   1. 上游 OpenClaw 镜像原封不动：不删 extensions/docs，不打 dist 补丁，
+#      不设 ENTRYPOINT/CMD，继承上游原生入口。首次空目录的 openclaw.json
+#      由 run.sh / run.ps1 在启动前调用原生 `setup --baseline` 生成。
 #   2. 本文件只叠加一层 core 工具，重依赖走可选工具包按需装。
 #   3. 技能不进镜像：挂载/复制到 workspace/skills。
 #   4. 版本号只有一个来源：.env 里的 IMAGE_TAG（compose / CI 显式传入，不设默认值防误编）。
@@ -90,9 +90,9 @@ RUN (curl -fsSL --retry 3 --retry-delay 3 https://antigravity.google/cli/install
 RUN npm config set registry https://registry.npmmirror.com --global 2>/dev/null || \
     printf "registry=https://registry.npmmirror.com/\n" > /etc/npmrc
 
-# 工具脚本与极简幂等入口（随包走不进技能层）
+# 工具脚本（随包走不进技能层）
 COPY bin/ /usr/local/bin/
-RUN for tool in jimi-entrypoint.sh xdg-open dreamina-safe video-qc whisper; do \
+RUN for tool in xdg-open dreamina-safe video-qc whisper; do \
         if [ -f "/usr/local/bin/$tool" ]; then \
             sed -i 's/\r$//' "/usr/local/bin/$tool" && chmod 0755 "/usr/local/bin/$tool"; \
         fi; \
@@ -101,7 +101,6 @@ RUN for tool in jimi-entrypoint.sh xdg-open dreamina-safe video-qc whisper; do \
         ln -sf /usr/local/bin/whisper /usr/local/bin/whisper-ctranslate2; \
     fi
 
-# 极简幂等包装：仅在 .openclaw/openclaw.json 缺失时执行官方 setup --baseline，
-# 已有配置零修改，随后 exec 上游 node /app/docker-entrypoint.mjs "$@"
-ENTRYPOINT ["tini", "-s", "--", "/usr/local/bin/jimi-entrypoint.sh"]
-CMD ["node", "openclaw.mjs", "gateway"]
+# 不设 ENTRYPOINT/CMD：继承上游原生
+#   ENTRYPOINT tini -s -- node /app/docker-entrypoint.mjs
+#   CMD        node openclaw.mjs gateway

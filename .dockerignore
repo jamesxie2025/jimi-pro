@@ -1,9 +1,11 @@
+.git
+.github
+.vscode
 .openclaw
 Materials
 skills
 openclaw-sidebar
 adobe-bridge
-win
 .env
 *.md
 .DS_Store

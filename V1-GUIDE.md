@@ -24,12 +24,12 @@
    skills/ 是源头，客户需要哪套复制哪套，改技能不用重编镜像。
 7. 工具依赖：v0 满血全装（torch/OCR/manim/paddle 等，镜像数 GB）；
    v1 只装 core（ffmpeg、文档、表格、yt-dlp、edge-tts、faster-whisper 本体、
-   opencv、duckdb、dreamina 等）。重依赖见 optional-packs.txt，用到时装一次。
+   opencv、duckdb、dreamina、agy CLI 等）。重依赖见 optional-packs.txt，用到时装一次。
    暂时没有的：torch/easyocr/insightface/rembg/mediapipe/paddlepaddle、
    manim/librosa/docling/chromadb、akshare 等金融包、whisper small 预置模型
-   （首次用自动下载）、agy CLI 本体（登录态还在 .openclaw/agy）。
+   （首次用自动下载）。
 8. 更新：v0 版本号散在四五处、底座+热层两段构建；
-   v1 只改 .env 的 IMAGE_TAG，bash run.sh <版本号> 一条命令，只重编一层。
+   v1 只改 .env 的 IMAGE_TAG，bash run.sh <版本号> 一条命令（客户从 ACR 拉预构建镜像，不重编；本地编译加 --build 只重编一层）。
 9. 权限：v0 root+挂 HOME+docker.sock+SSH 自动穿透写 authorized_keys；
    v1 满血全保留，SSH 改为每户独立密钥、首次启动生成后手动授权。
    客户版与 jimi 本人完全同构（root、/host、docker.sock、SSH 全保留），
@@ -37,7 +37,7 @@
 10. 健康可见：v1 compose 带 healthcheck，Docker Desktop 能看 healthy 状态；
     restart 策略 unless-stopped（手动停了不会自己爬起来）。
 11. 记忆与数据：.openclaw 整体迁入，记忆、会话、workspace、Materials 路径全不变。
-12. win 版：暂留在 jimi-pro-v0/win，v1 先只做 Mac，验证稳了再按同一结构做 win。
+12. win 版：已与 Mac 合并为同一套统一包（共用 Dockerfile / docker-compose.yml / 双架构镜像，Windows 双击 run.bat 调 run.ps1 启动）。
 
 ## 日常命令（在 ~/Public/jimi-pro 下）
 - 启动：bash run.sh
@@ -51,4 +51,4 @@
 - [ ] 冒烟验收：按 SMOKE-CHECK.md 逐项过
 - [ ] 验收通过后删旧容器与 OpenClaw 相关旧镜像
 - [ ] v1 跑稳一段时间后，整体删除 jimi-pro-v0
-- [ ] 按 v1 结构做 win 版与客户包（同构满血、每户独立密钥、带 sidebar）
+- [x] 按 v1 结构做 win 版与客户包（同构满血、每户独立密钥、带 sidebar）
