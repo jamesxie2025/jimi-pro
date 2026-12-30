@@ -15,31 +15,72 @@ try {
     # 个别受限终端不支持 Transcript 时不阻断主流程
 }
 
-# 安全执行外部原生命令：在 PS 5.1 + ErrorActionPreference=Stop 下避免 stderr 触发致命 NativeCommandError，仅依据 $LASTEXITCODE 判定
-function Invoke-NativeSilent {
-    param([Parameter(Mandatory=$true)][scriptblock]$Command)
-    $prev = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    try {
-        $global:LASTEXITCODE = 0
-        & $Command *> $null
-        return $LASTEXITCODE
-    } finally {
-        $ErrorActionPreference = $prev
+# 直接使用 .NET Process 启动外部原生命令：
+#   1. 彻底避免 PowerShell 5.1 将正常 stderr（如 docker 进度行）包装为 NativeCommandError 污染 install.log；
+#   2. 严格按真实 ExitCode 判定，不受 $ErrorActionPreference="Stop" 干扰；
+#   3. 统一以 UTF-8 读取 stdout / stderr，避免中文乱码。
+function Invoke-ProcessCapture {
+    param(
+        [Parameter(Mandatory=$true)][string]$FileName,
+        [Parameter(Mandatory=$true)][string]$Arguments,
+        [switch]$EchoStdOut
+    )
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FileName
+    $psi.Arguments = $Arguments
+    $psi.WorkingDirectory = $PSScriptRoot
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $psi.StandardOutputEncoding = $utf8
+    $psi.StandardErrorEncoding  = $utf8
+
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    [void]$proc.Start()
+    $stderrTask = $proc.StandardError.ReadToEndAsync()
+    $stdout = $proc.StandardOutput.ReadToEnd()
+    $proc.WaitForExit()
+    $stderr = $stderrTask.GetAwaiter().GetResult()
+    $rc = $proc.ExitCode
+    $proc.Dispose()
+
+    if ($EchoStdOut -and $stdout) {
+        Write-Host $stdout.TrimEnd()
+    }
+    $combined = @($stdout, $stderr) | Where-Object { $_ -and $_.Trim() -ne "" }
+    return [pscustomobject]@{
+        ExitCode = $rc
+        StdOut   = $stdout
+        StdErr   = $stderr
+        Output   = ($combined -join "`n")
     }
 }
 
-function Invoke-NativeCapture {
-    param([Parameter(Mandatory=$true)][scriptblock]$Command)
+# 通过纯 ASCII Base64 将多行 shell 脚本传入容器执行：
+#   彻底杜绝 Windows PowerShell 5.1 向 docker.exe 传参时剥离内层双引号导致 sh -c 截断报错。
+function Invoke-ContainerScript {
+    param(
+        [Parameter(Mandatory=$true)][string]$Script,
+        [switch]$EchoStdOut
+    )
+    $lf = $Script.Replace("`r`n", "`n")
+    $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($lf))
+    $argsStr = "compose run -T --rm --no-deps jimi-agent-pro sh -c `"printf %s $b64 | base64 -d | sh`""
+    return Invoke-ProcessCapture -FileName "docker" -Arguments $argsStr -EchoStdOut:$EchoStdOut
+}
+
+# 执行需要实时回显进度的 docker compose 命令（如 pull / build / up），防止 stderr 进度触发 NativeCommandError
+function Invoke-DockerStream {
+    param([Parameter(Mandatory=$true)][string[]]$DockerArgs)
     $prev = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
     try {
         $global:LASTEXITCODE = 0
-        $out = & $Command 2>&1
-        return [pscustomobject]@{
-            ExitCode = $LASTEXITCODE
-            Output   = ($out | ForEach-Object { "$_" }) -join "`n"
-        }
+        & docker @DockerArgs
+        return $LASTEXITCODE
     } finally {
         $ErrorActionPreference = $prev
     }
@@ -133,7 +174,7 @@ function Setup-HostSsh([string]$PubKeyPath) {
     $isAdmin = Test-IsAdmin
     $inAdminGroup = $false
     try {
-        $who = Invoke-NativeCapture { whoami /groups }
+        $who = Invoke-ProcessCapture -FileName "whoami" -Arguments "/groups"
         if ($who.Output -match "S-1-5-32-544") { $inAdminGroup = $true }
     } catch {}
 
@@ -147,7 +188,7 @@ function Setup-HostSsh([string]$PubKeyPath) {
         }
         $res = Add-LineIdempotent -FilePath $authFile -KeyLine $pubKey
         Write-Host "[SSH] 管理员公钥文件 $authFile 状态：$res"
-        Invoke-NativeSilent { icacls $authFile /inheritance:r /grant "SYSTEM:(F)" /grant "Administrators:(F)" } | Out-Null
+        Invoke-ProcessCapture -FileName "icacls" -Arguments "`"$authFile`" /inheritance:r /grant `"SYSTEM:(F)`" /grant `"Administrators:(F)`"" | Out-Null
     } else {
         $authFile = Join-Path $env:USERPROFILE ".ssh\authorized_keys"
         $res = Add-LineIdempotent -FilePath $authFile -KeyLine $pubKey
@@ -156,11 +197,10 @@ function Setup-HostSsh([string]$PubKeyPath) {
 
     # 3. 容器内实测免密 SSH 到宿主机
     Write-Host "[SSH] 正在验证容器 → 宿主机免密连接 ($env:USERNAME@host.docker.internal)..."
-    $probe = Invoke-NativeCapture {
-        docker compose exec -T jimi-agent-pro ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=6 "$($env:USERNAME)@host.docker.internal" hostname
-    }
+    $targetHost = "$($env:USERNAME)@host.docker.internal"
+    $probe = Invoke-ProcessCapture -FileName "docker" -Arguments "compose exec -T jimi-agent-pro ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=6 `"$targetHost`" hostname"
     if ($probe.ExitCode -eq 0) {
-        Write-Host "[SSH] ✅ 验证通过！宿主机响应：$($probe.Output.Trim())"
+        Write-Host "[SSH] ✅ 验证通过！宿主机响应：$($probe.StdOut.Trim())"
         return "OK"
     } else {
         Write-Host "[SSH] ⚠️ 验证未通过（exit=$($probe.ExitCode)）：$($probe.Output.Trim())"
@@ -225,7 +265,8 @@ try {
         $ExitCode = 1
         return
     }
-    if ((Invoke-NativeSilent { docker info }) -ne 0) {
+    $infoRes = Invoke-ProcessCapture -FileName "docker" -Arguments "info"
+    if ($infoRes.ExitCode -ne 0) {
         Write-Host "❌ Docker 未运行，请先启动 Docker Desktop，待任务栏鲸鱼图标稳定后重试。"
         $ExitCode = 1
         return
@@ -248,17 +289,15 @@ try {
     if (-not $Repo) { $Repo = "jimi-agent-pro" }
     $env:IMAGE_REPO = $Repo
 
-    # --- 拉取 / 本地构建 / 检查本地镜像（仅按 LASTEXITCODE 判定，不因 stderr 误崩）---
+    # --- 拉取 / 本地构建 / 检查本地镜像（仅按 ExitCode 判定，不因 stderr 误崩）---
     if ($ForceBuild) {
-        docker compose build
-        $imgRc = $LASTEXITCODE
+        $imgRc = Invoke-DockerStream -DockerArgs @("compose", "build")
     } elseif ($Repo -match "/") {
         Write-Host "正在拉取镜像 ${Repo}:${Tag} ..."
-        docker compose pull
-        $imgRc = $LASTEXITCODE
+        $imgRc = Invoke-DockerStream -DockerArgs @("compose", "pull")
     } else {
-        $inspectRc = Invoke-NativeSilent { docker image inspect "${Repo}:${Tag}" }
-        if ($inspectRc -eq 0) {
+        $inspectRes = Invoke-ProcessCapture -FileName "docker" -Arguments "image inspect `"${Repo}:${Tag}`""
+        if ($inspectRes.ExitCode -eq 0) {
             $imgRc = 0
         } else {
             Write-Host "❌ 未配置远程 IMAGE_REPO 且本地不存在镜像 ${Repo}:${Tag}。"
@@ -273,70 +312,92 @@ try {
         return
     }
 
-    # --- 初始化容器 SSH 命名卷（jimi-ssh，原生 0700/0600，彻底解决 Windows 0777 私钥被拒）---
-    $sshInitCmd = 'set -e; mkdir -p /root/.ssh /root/.openclaw/ssh; chmod 700 /root/.ssh; ' +
-        'if [ ! -f /root/.ssh/id_ed25519 ] && [ ! -f /root/.ssh/id_rsa ]; then ' +
-        '  if [ -f /root/.openclaw/ssh/id_ed25519 ]; then ' +
-        '    cp /root/.openclaw/ssh/id_ed25519 /root/.ssh/id_ed25519; ' +
-        '    [ -f /root/.openclaw/ssh/id_ed25519.pub ] && cp /root/.openclaw/ssh/id_ed25519.pub /root/.ssh/id_ed25519.pub; ' +
-        '    chmod 600 /root/.ssh/id_ed25519; [ -f /root/.ssh/id_ed25519.pub ] && chmod 644 /root/.ssh/id_ed25519.pub; ' +
-        '    echo SSH_MIGRATED; ' +
-        '  else ' +
-        '    ssh-keygen -t ed25519 -N "" -C "jimi-pro-container" -f /root/.ssh/id_ed25519 >/dev/null; ' +
-        '    chmod 600 /root/.ssh/id_ed25519; chmod 644 /root/.ssh/id_ed25519.pub; ' +
-        '    cp /root/.ssh/id_ed25519.pub /root/.openclaw/ssh/id_ed25519.pub; ' +
-        '    echo SSH_CREATED; ' +
-        '  fi; ' +
-        'else ' +
-        '  chmod 600 /root/.ssh/id_ed25519 2>/dev/null || true; ' +
-        '  [ -f /root/.ssh/id_ed25519.pub ] && cp /root/.ssh/id_ed25519.pub /root/.openclaw/ssh/id_ed25519.pub; ' +
-        '  echo SSH_OK; ' +
-        'fi'
-    $sshInit = Invoke-NativeCapture { docker compose run --rm --no-deps jimi-agent-pro sh -c $sshInitCmd }
+    # --- 初始化容器 SSH 命名卷（jimi-ssh，原生 0700/0600，Base64 无引号透传防 PS5.1 截断）---
+    $sshInitScript = @'
+set -e
+mkdir -p /root/.ssh /root/.openclaw/ssh
+chmod 700 /root/.ssh
+if [ ! -f /root/.ssh/id_ed25519 ] && [ ! -f /root/.ssh/id_rsa ]; then
+  if [ -f /root/.openclaw/ssh/id_ed25519 ]; then
+    cp /root/.openclaw/ssh/id_ed25519 /root/.ssh/id_ed25519
+    [ -f /root/.openclaw/ssh/id_ed25519.pub ] && cp /root/.openclaw/ssh/id_ed25519.pub /root/.ssh/id_ed25519.pub
+    chmod 600 /root/.ssh/id_ed25519
+    [ -f /root/.ssh/id_ed25519.pub ] && chmod 644 /root/.ssh/id_ed25519.pub
+    echo SSH_MIGRATED
+  else
+    ssh-keygen -t ed25519 -N "" -C "jimi-pro-container" -f /root/.ssh/id_ed25519 >/dev/null
+    chmod 600 /root/.ssh/id_ed25519
+    chmod 644 /root/.ssh/id_ed25519.pub
+    cp /root/.ssh/id_ed25519.pub /root/.openclaw/ssh/id_ed25519.pub
+    echo SSH_CREATED
+  fi
+else
+  chmod 600 /root/.ssh/id_ed25519 2>/dev/null || true
+  [ -f /root/.ssh/id_ed25519.pub ] && cp /root/.ssh/id_ed25519.pub /root/.openclaw/ssh/id_ed25519.pub
+  echo SSH_OK
+fi
+'@
+    $sshInit = Invoke-ContainerScript -Script $sshInitScript
     if ($sshInit.ExitCode -ne 0) {
-        Write-Host "⚠️ 容器 SSH 密钥卷初始化出现警告：$($sshInit.Output)"
+        Write-Host "⚠️ 容器 SSH 密钥卷初始化出现警告（exit=$($sshInit.ExitCode)）：$($sshInit.Output)"
     }
 
-    # --- 首次空目录原生初始化 openclaw.json（自动绑定 .env 模型 Key + 安全持久化日志 + 关闭远端目录防 Fake-IP 报错）---
+    # --- 首次空目录原生初始化 openclaw.json（Base64 无引号透传防 PS5.1 截断）---
     $cfg = ".openclaw\openclaw.json"
-    $FreshInit = $false
     if (-not (Test-Path $cfg) -or (Get-Item $cfg).Length -eq 0) {
-        $FreshInit = $true
         Write-Host "首次启动：正在初始化 .openclaw/openclaw.json（自动绑定模型、持久化日志与本地模型目录）..."
-        $initCmd = 'set -e; mkdir -p /var/log/openclaw && chmod 700 /var/log/openclaw; ' +
-            'if [ -n "${GEMINI_API_KEY:-}" ]; then ' +
-            '  echo "[INIT] 检测到 GEMINI_API_KEY，调用原生 onboard 绑定默认 Gemini 模型..."; ' +
-            '  node /app/openclaw.mjs onboard --non-interactive --accept-risk --auth-choice gemini-api-key --gemini-api-key "$GEMINI_API_KEY" --gateway-bind lan --gateway-auth token --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN --skip-channels --skip-skills --skip-daemon --skip-health --skip-ui; ' +
-            'elif [ -n "${DEEPSEEK_API_KEY:-}" ]; then ' +
-            '  echo "[INIT] 检测到 DEEPSEEK_API_KEY，调用原生 onboard 绑定默认 DeepSeek 模型..."; ' +
-            '  node /app/openclaw.mjs onboard --non-interactive --accept-risk --auth-choice deepseek-api-key --deepseek-api-key "$DEEPSEEK_API_KEY" --gateway-bind lan --gateway-auth token --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN --skip-channels --skip-skills --skip-daemon --skip-health --skip-ui; ' +
-            'elif [ -n "${OPENROUTER_API_KEY:-}" ]; then ' +
-            '  echo "[INIT] 检测到 OPENROUTER_API_KEY，调用原生 onboard 绑定默认 OpenRouter 模型..."; ' +
-            '  node /app/openclaw.mjs onboard --non-interactive --accept-risk --auth-choice openrouter-api-key --openrouter-api-key "$OPENROUTER_API_KEY" --gateway-bind lan --gateway-auth token --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN --skip-channels --skip-skills --skip-daemon --skip-health --skip-ui; ' +
-            'else ' +
-            '  echo "[INIT] 未在 .env 检测到模型 Key，调用原生 setup --baseline 生成基线配置..."; ' +
-            '  node /app/openclaw.mjs setup --baseline; ' +
-            'fi; ' +
-            'node /app/openclaw.mjs config set logging.file /var/log/openclaw/openclaw.log >/dev/null; ' +
-            'node /app/openclaw.mjs config set models.catalogRefresh.enabled false >/dev/null'
-        docker compose run --rm --no-deps jimi-agent-pro sh -c $initCmd
-        if ($LASTEXITCODE -ne 0 -or -not (Test-Path $cfg) -or (Get-Item $cfg).Length -eq 0) {
-            Write-Host "❌ 首次初始化失败，未能生成 .openclaw/openclaw.json，请查看上方输出或 $LogPath"
+        $initScript = @'
+set -e
+mkdir -p /var/log/openclaw
+chmod 700 /var/log/openclaw
+if [ -n "${GEMINI_API_KEY:-}" ]; then
+  echo "[INIT] 检测到 GEMINI_API_KEY，调用原生 onboard 绑定默认 Gemini 模型..."
+  node /app/openclaw.mjs onboard --non-interactive --accept-risk \
+    --auth-choice gemini-api-key --gemini-api-key "$GEMINI_API_KEY" \
+    --gateway-bind lan --gateway-auth token --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN \
+    --skip-channels --skip-skills --skip-daemon --skip-health --skip-ui
+elif [ -n "${DEEPSEEK_API_KEY:-}" ]; then
+  echo "[INIT] 检测到 DEEPSEEK_API_KEY，调用原生 onboard 绑定默认 DeepSeek 模型..."
+  node /app/openclaw.mjs onboard --non-interactive --accept-risk \
+    --auth-choice deepseek-api-key --deepseek-api-key "$DEEPSEEK_API_KEY" \
+    --gateway-bind lan --gateway-auth token --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN \
+    --skip-channels --skip-skills --skip-daemon --skip-health --skip-ui
+elif [ -n "${OPENROUTER_API_KEY:-}" ]; then
+  echo "[INIT] 检测到 OPENROUTER_API_KEY，调用原生 onboard 绑定默认 OpenRouter 模型..."
+  node /app/openclaw.mjs onboard --non-interactive --accept-risk \
+    --auth-choice openrouter-api-key --openrouter-api-key "$OPENROUTER_API_KEY" \
+    --gateway-bind lan --gateway-auth token --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN \
+    --skip-channels --skip-skills --skip-daemon --skip-health --skip-ui
+else
+  echo "[INIT] 未在 .env 检测到模型 Key，调用原生 setup --baseline 生成基线配置..."
+  node /app/openclaw.mjs setup --baseline
+fi
+node /app/openclaw.mjs config set logging.file /var/log/openclaw/openclaw.log >/dev/null
+node /app/openclaw.mjs config set models.catalogRefresh.enabled false >/dev/null
+'@
+        $initRes = Invoke-ContainerScript -Script $initScript -EchoStdOut
+        if ($initRes.ExitCode -ne 0 -or -not (Test-Path $cfg) -or (Get-Item $cfg).Length -eq 0) {
+            Write-Host "❌ 首次初始化失败（exit=$($initRes.ExitCode)），未能生成 .openclaw/openclaw.json："
+            if ($initRes.StdErr) { Write-Host $initRes.StdErr.Trim() }
+            Write-Host "请查看上方输出或 $LogPath"
             $ExitCode = 1
             return
         }
     } else {
         # 已有配置不覆盖用户设置，仅确保安全日志卷目录存在且未设置 logging.file 时补齐
-        $logFixCmd = 'mkdir -p /var/log/openclaw && chmod 700 /var/log/openclaw; ' +
-            'CUR=$(node /app/openclaw.mjs config get logging.file 2>/dev/null || true); ' +
-            'if [ -z "$CUR" ] || [ "$CUR" = "undefined" ] || [ "$CUR" = "null" ]; then ' +
-            '  node /app/openclaw.mjs config set logging.file /var/log/openclaw/openclaw.log >/dev/null 2>&1 || true; ' +
-            'fi'
-        Invoke-NativeSilent { docker compose run --rm --no-deps jimi-agent-pro sh -c $logFixCmd } | Out-Null
+        $logFixScript = @'
+mkdir -p /var/log/openclaw
+chmod 700 /var/log/openclaw
+CUR=$(node /app/openclaw.mjs config get logging.file 2>/dev/null || true)
+if [ -z "$CUR" ] || [ "$CUR" = "undefined" ] || [ "$CUR" = "null" ]; then
+  node /app/openclaw.mjs config set logging.file /var/log/openclaw/openclaw.log >/dev/null 2>&1 || true
+fi
+'@
+        Invoke-ContainerScript -Script $logFixScript | Out-Null
     }
 
-    docker compose up -d --no-build
-    if ($LASTEXITCODE -ne 0) {
+    $upRc = Invoke-DockerStream -DockerArgs @("compose", "up", "-d", "--no-build")
+    if ($upRc -ne 0) {
         Write-Host "❌ 启动失败，请查看日志：docker compose logs -f"
         $ExitCode = 1
         return
@@ -354,14 +415,14 @@ try {
                 $Ready = $true; break
             }
         }
-        $stRes = Invoke-NativeCapture { docker inspect --format "{{.State.Status}}" jimi-agent-pro }
-        $rcRes = Invoke-NativeCapture { docker inspect --format "{{.RestartCount}}" jimi-agent-pro }
-        $status = $stRes.Output.Trim()
+        $stRes = Invoke-ProcessCapture -FileName "docker" -Arguments "inspect --format `"{{.State.Status}}`" jimi-agent-pro"
+        $rcRes = Invoke-ProcessCapture -FileName "docker" -Arguments "inspect --format `"{{.RestartCount}}`" jimi-agent-pro"
+        $status = $stRes.StdOut.Trim()
         $restarts = 0
-        if ($rcRes.Output.Trim() -match "^\d+$") { $restarts = [int]$rcRes.Output.Trim() }
+        if ($rcRes.StdOut.Trim() -match "^\d+$") { $restarts = [int]$rcRes.StdOut.Trim() }
         if ($status -eq "exited" -or $status -eq "dead" -or ($status -eq "restarting" -and $restarts -ge 2)) {
             Write-Host "`n❌ 容器异常（status=$status, restarts=$restarts），最近日志："
-            docker compose logs --tail 40
+            Invoke-DockerStream -DockerArgs @("compose", "logs", "--tail", "40") | Out-Null
             $ExitCode = 1
             return
         }
@@ -376,8 +437,8 @@ try {
     Write-Host " OK"
 
     # --- 检查默认模型是否已配置 ---
-    $mRes = Invoke-NativeCapture { docker compose exec -T jimi-agent-pro node /app/openclaw.mjs config get agents.defaults.model.primary }
-    $primaryModel = ($mRes.Output -split "`n" | Where-Object { $_ -and $_ -notmatch "OpenClaw " -and $_ -notmatch "^[│◇]" } | Select-Object -Last 1)
+    $mRes = Invoke-ProcessCapture -FileName "docker" -Arguments "compose exec -T jimi-agent-pro node /app/openclaw.mjs config get agents.defaults.model.primary"
+    $primaryModel = ($mRes.StdOut -split "`n" | Where-Object { $_ -and $_ -notmatch "OpenClaw " -and $_ -notmatch "^[│◇]" } | Select-Object -Last 1)
     if ($primaryModel) { $primaryModel = $primaryModel.Trim().Trim('"') }
     if ($primaryModel -and $primaryModel -ne "undefined" -and $primaryModel -ne "null") {
         $ModelSummary = "已配置默认模型：$primaryModel"
@@ -387,11 +448,10 @@ try {
 
     # --- 检查 / 引导配置容器 SSH 控制宿主机 ---
     $pub = Join-Path $PSScriptRoot ".openclaw\ssh\id_ed25519.pub"
-    $sshProbe = Invoke-NativeCapture {
-        docker compose exec -T jimi-agent-pro ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=4 "$($env:USERNAME)@host.docker.internal" hostname
-    }
+    $targetHost = "$($env:USERNAME)@host.docker.internal"
+    $sshProbe = Invoke-ProcessCapture -FileName "docker" -Arguments "compose exec -T jimi-agent-pro ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=4 `"$targetHost`" hostname"
     if ($sshProbe.ExitCode -eq 0) {
-        $SshSummary = "✅ 容器 → 宿主机免密 SSH 已通 ($($sshProbe.Output.Trim()))"
+        $SshSummary = "✅ 容器 → 宿主机免密 SSH 已通 ($($sshProbe.StdOut.Trim()))"
     } elseif ($SetupSsh) {
         $res = Setup-HostSsh -PubKeyPath $pub
         $SshSummary = "引导结果：$res"

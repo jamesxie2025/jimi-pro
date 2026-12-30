@@ -13,3 +13,7 @@
 8. **Empty `.openclaw` regression closure**: Verified fresh empty `.openclaw/` always generates valid non-empty `.openclaw/openclaw.json` before `docker compose up -d --no-build`.
 9. **Windows PowerShell 5.1 encoding**: Enforced UTF-8 with BOM (`EF BB BF`) + CRLF on `run.ps1` across master, GitHub, R2 package, and website download; pure ASCII LF on `.env.example`.
 10. **Version alignment & plugin audit**: Aligned all release surfaces (Mac master, GitHub, Aliyun ACR dual-arch image, R2 `jimi-pro.zip`, `michelle-consulting.cn/install/`) to OpenClaw `2026.12.23`; audited custom plugins (`@cavi-ai/antigravity`, `@openclaw/brave-plugin`, `@openclaw/tavily-plugin`) via `openclaw plugins doctor` with zero deprecated sync SDK APIs.
+
+### Round 2 Hotfix (2026-12-30 r3 — Windows PowerShell 5.1)
+- **Fixed PS 5.1 native-command inner-quote splitting**: Migrated all 3 `run.ps1` container init scripts (`sshInit`, `firstInit`, `logFix`) to quote-free Base64 transport (`Invoke-ContainerScript` -> `sh -c "printf %s <b64> | base64 -d | sh"`), fixing `Syntax error: Unterminated quoted string` and `end of file unexpected (expecting "fi")` on Windows PowerShell 5.1.
+- **Eliminated `NativeCommandError` pollution in `install.log`**: Replaced PowerShell `2>&1` native capture with `[System.Diagnostics.Process]` (`Invoke-ProcessCapture`), keeping `install.log` clean and deterministic.
