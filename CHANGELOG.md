@@ -17,3 +17,10 @@
 ### Round 2 Hotfix (2026-12-30 r3 — Windows PowerShell 5.1)
 - **Fixed PS 5.1 native-command inner-quote splitting**: Migrated all 3 `run.ps1` container init scripts (`sshInit`, `firstInit`, `logFix`) to quote-free Base64 transport (`Invoke-ContainerScript` -> `sh -c "printf %s <b64> | base64 -d | sh"`), fixing `Syntax error: Unterminated quoted string` and `end of file unexpected (expecting "fi")` on Windows PowerShell 5.1.
 - **Eliminated `NativeCommandError` pollution in `install.log`**: Replaced PowerShell `2>&1` native capture with `[System.Diagnostics.Process]` (`Invoke-ProcessCapture`), keeping `install.log` clean and deterministic.
+
+### Round 3 Polish & Regression Guard (2026-12-30 r4)
+- **Zero `TerminatingError` in `install.log`**: Replaced `Invoke-WebRequest` readiness polling with `.NET HttpWebRequest` (`Test-GatewayHttpReady`).
+- **Explicit `--setup-ssh` rerun idempotency**: Running `.\run.bat --setup-ssh` always reports `EXISTS` (no duplicate append) or `ADDED` and verifies container→host SSH.
+- **Fixed console CJK double-echo**: Replaced `Write-Host -NoNewline` CJK dot-polling with clean single-line status updates.
+- **Hardened empty `IMAGE_REPO` handling**: Strips inline comments/whitespace and exits cleanly with `MISSING_IMAGE` friendly prompt.
+- **Added permanent regression guard**: `scripts/regression-check.sh` + `REGRESSION-CHECKLIST.md` (mandatory gate for all future version bumps and script/compose updates).

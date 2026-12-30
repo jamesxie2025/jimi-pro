@@ -1,7 +1,7 @@
 ﻿# 吉米·智驱 v1 — Windows 拉取 / 构建 / 启动（唯一入口：双击 run.bat 或执行 .\run.bat）
 #   .\run.bat                  默认（客户模式）：拉取阿里云 ACR 镜像并启动
 #   .\run.bat --build          本地构建模式
-#   .\run.bat --setup-ssh      引导配置 Windows OpenSSH 服务器并验证容器免密控宿主机
+#   .\run.bat --setup-ssh      引导配置 Windows OpenSSH 服务器并验证容器免密控宿主机（幂等可重跑）
 #   .\run.bat 2026.12.23       切换 .env IMAGE_TAG 为指定版本并升级
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
@@ -86,10 +86,44 @@ function Invoke-DockerStream {
     }
 }
 
+# 使用纯 .NET HttpWebRequest 探测网关 HTTP 就绪，避免 Invoke-WebRequest 在 Start-Transcript 中写入 TerminatingError 噪音
+function Test-GatewayHttpReady {
+    param([string]$Url = "http://127.0.0.1:18789/", [int]$TimeoutMs = 2000)
+    try {
+        $req = [System.Net.HttpWebRequest]::Create($Url)
+        $req.Method = "GET"
+        $req.Timeout = $TimeoutMs
+        $req.ReadWriteTimeout = $TimeoutMs
+        $req.AllowAutoRedirect = $false
+        $resp = $req.GetResponse()
+        try {
+            $code = [int]$resp.StatusCode
+            return ($code -in 200, 301, 302, 401, 403)
+        } finally {
+            $resp.Close()
+        }
+    } catch [System.Net.WebException] {
+        if ($_.Exception.Response) {
+            try {
+                $code = [int]$_.Exception.Response.StatusCode
+                return ($code -in 200, 301, 302, 401, 403)
+            } finally {
+                $_.Exception.Response.Close()
+            }
+        }
+        return $false
+    } catch {
+        return $false
+    }
+}
+
 function Get-EnvValue([string]$Name) {
     if (-not (Test-Path .env)) { return "" }
     $line = Get-Content .env -Encoding UTF8 | Where-Object { $_ -match "^$Name=" } | Select-Object -First 1
-    if ($line) { return ($line -replace "^$Name=", "").Trim().Trim('"').Trim("'") }
+    if ($line) {
+        $val = ($line -replace "^$Name=", "") -replace "\s+#.*$", ""
+        return $val.Trim().Trim('"').Trim("'")
+    }
     return ""
 }
 
@@ -170,7 +204,7 @@ function Setup-HostSsh([string]$PubKeyPath) {
         }
     }
 
-    # 2. 区分管理员账号与普通账号写入对应 authorized_keys（幂等去重）
+    # 2. 区分管理员账号与普通账号写入对应 authorized_keys（幂等去重并显式汇报 EXISTS / ADDED）
     $isAdmin = Test-IsAdmin
     $inAdminGroup = $false
     try {
@@ -178,6 +212,7 @@ function Setup-HostSsh([string]$PubKeyPath) {
         if ($who.Output -match "S-1-5-32-544") { $inAdminGroup = $true }
     } catch {}
 
+    $keyState = "UNKNOWN"
     if ($inAdminGroup) {
         $authFile = "C:\ProgramData\ssh\administrators_authorized_keys"
         if (-not $isAdmin) {
@@ -186,13 +221,21 @@ function Setup-HostSsh([string]$PubKeyPath) {
             Write-Host "[SSH] 请右键「以管理员身份运行」终端并执行：.\run.bat --setup-ssh"
             return "NEED_ADMIN_FOR_AUTH_FILE"
         }
-        $res = Add-LineIdempotent -FilePath $authFile -KeyLine $pubKey
-        Write-Host "[SSH] 管理员公钥文件 $authFile 状态：$res"
+        $keyState = Add-LineIdempotent -FilePath $authFile -KeyLine $pubKey
+        if ($keyState -eq "EXISTS") {
+            Write-Host "[SSH] 管理员公钥文件 $authFile 状态：EXISTS（公钥已存在，未重复追加，幂等跳过）"
+        } else {
+            Write-Host "[SSH] 管理员公钥文件 $authFile 状态：ADDED（已新增写入公钥）"
+        }
         Invoke-ProcessCapture -FileName "icacls" -Arguments "`"$authFile`" /inheritance:r /grant `"SYSTEM:(F)`" /grant `"Administrators:(F)`"" | Out-Null
     } else {
         $authFile = Join-Path $env:USERPROFILE ".ssh\authorized_keys"
-        $res = Add-LineIdempotent -FilePath $authFile -KeyLine $pubKey
-        Write-Host "[SSH] 用户公钥文件 $authFile 状态：$res"
+        $keyState = Add-LineIdempotent -FilePath $authFile -KeyLine $pubKey
+        if ($keyState -eq "EXISTS") {
+            Write-Host "[SSH] 用户公钥文件 $authFile 状态：EXISTS（公钥已存在，未重复追加，幂等跳过）"
+        } else {
+            Write-Host "[SSH] 用户公钥文件 $authFile 状态：ADDED（已新增写入公钥）"
+        }
     }
 
     # 3. 容器内实测免密 SSH 到宿主机
@@ -200,12 +243,13 @@ function Setup-HostSsh([string]$PubKeyPath) {
     $targetHost = "$($env:USERNAME)@host.docker.internal"
     $probe = Invoke-ProcessCapture -FileName "docker" -Arguments "compose exec -T jimi-agent-pro ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=6 `"$targetHost`" hostname"
     if ($probe.ExitCode -eq 0) {
-        Write-Host "[SSH] ✅ 验证通过！宿主机响应：$($probe.StdOut.Trim())"
-        return "OK"
+        $hostResp = $probe.StdOut.Trim()
+        Write-Host "[SSH] ✅ 验证通过！宿主机响应：$hostResp（公钥状态：$keyState）"
+        return "OK (key=$keyState, host=$hostResp)"
     } else {
-        Write-Host "[SSH] ⚠️ 验证未通过（exit=$($probe.ExitCode)）：$($probe.Output.Trim())"
+        Write-Host "[SSH] ⚠️ 验证未通过（exit=$($probe.ExitCode)，key=$keyState）：$($probe.Output.Trim())"
         Write-Host "[SSH] 请检查 Windows 防火墙是否放行 22 端口，并确认 sshd 服务已启动。"
-        return "VERIFY_FAILED"
+        return "VERIFY_FAILED (key=$keyState)"
     }
 }
 
@@ -302,6 +346,7 @@ try {
         } else {
             Write-Host "❌ 未配置远程 IMAGE_REPO 且本地不存在镜像 ${Repo}:${Tag}。"
             Write-Host "客户使用：请在 .env 中填写阿里云 ACR 地址 IMAGE_REPO 后重试；本地构建：.\run.bat --build"
+            $SummaryStatus = "MISSING_IMAGE"
             $ExitCode = 1
             return
         }
@@ -403,17 +448,12 @@ fi
         return
     }
 
-    Write-Host -NoNewline "等待网关就绪"
+    Write-Host "正在等待网关就绪 (http://127.0.0.1:18789)..."
     $Ready = $false
     foreach ($i in 1..60) {
-        try {
-            $r = Invoke-WebRequest -Uri "http://127.0.0.1:18789/" -TimeoutSec 2 -UseBasicParsing
-            if ($r.StatusCode -in 200, 301, 302, 401, 403) { $Ready = $true; break }
-        } catch {
-            if ($_.Exception.Response -and
-                [int]$_.Exception.Response.StatusCode -in 200, 301, 302, 401, 403) {
-                $Ready = $true; break
-            }
+        if (Test-GatewayHttpReady -Url "http://127.0.0.1:18789/" -TimeoutMs 2000) {
+            $Ready = $true
+            break
         }
         $stRes = Invoke-ProcessCapture -FileName "docker" -Arguments "inspect --format `"{{.State.Status}}`" jimi-agent-pro"
         $rcRes = Invoke-ProcessCapture -FileName "docker" -Arguments "inspect --format `"{{.RestartCount}}`" jimi-agent-pro"
@@ -421,20 +461,22 @@ fi
         $restarts = 0
         if ($rcRes.StdOut.Trim() -match "^\d+$") { $restarts = [int]$rcRes.StdOut.Trim() }
         if ($status -eq "exited" -or $status -eq "dead" -or ($status -eq "restarting" -and $restarts -ge 2)) {
-            Write-Host "`n❌ 容器异常（status=$status, restarts=$restarts），最近日志："
+            Write-Host "❌ 容器异常（status=$status, restarts=$restarts），最近日志："
             Invoke-DockerStream -DockerArgs @("compose", "logs", "--tail", "40") | Out-Null
             $ExitCode = 1
             return
         }
+        if (($i % 5) -eq 0) {
+            Write-Host "  ...等待网关启动中（已等待 $($i * 2)s）"
+        }
         Start-Sleep 2
-        Write-Host -NoNewline "."
     }
     if (-not $Ready) {
-        Write-Host "`n❌ 等待网关就绪超时，请查看日志：docker compose logs -f"
+        Write-Host "❌ 等待网关就绪超时，请查看日志：docker compose logs -f"
         $ExitCode = 1
         return
     }
-    Write-Host " OK"
+    Write-Host "✅ 网关已就绪：http://localhost:18789"
 
     # --- 检查默认模型是否已配置 ---
     $mRes = Invoke-ProcessCapture -FileName "docker" -Arguments "compose exec -T jimi-agent-pro node /app/openclaw.mjs config get agents.defaults.model.primary"
@@ -446,17 +488,19 @@ fi
         $ModelSummary = "⚠️ 尚未配置默认模型（请编辑 .env 填入 GEMINI_API_KEY / DEEPSEEK_API_KEY 后删除 .openclaw/openclaw.json 重跑，或执行：docker compose exec jimi-agent-pro openclaw onboard）"
     }
 
-    # --- 检查 / 引导配置容器 SSH 控制宿主机 ---
+    # --- 检查 / 引导配置容器 SSH 控制宿主机（--setup-ssh 优先执行，重跑显式输出 EXISTS 幂等状态）---
     $pub = Join-Path $PSScriptRoot ".openclaw\ssh\id_ed25519.pub"
-    $targetHost = "$($env:USERNAME)@host.docker.internal"
-    $sshProbe = Invoke-ProcessCapture -FileName "docker" -Arguments "compose exec -T jimi-agent-pro ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=4 `"$targetHost`" hostname"
-    if ($sshProbe.ExitCode -eq 0) {
-        $SshSummary = "✅ 容器 → 宿主机免密 SSH 已通 ($($sshProbe.StdOut.Trim()))"
-    } elseif ($SetupSsh) {
+    if ($SetupSsh) {
         $res = Setup-HostSsh -PubKeyPath $pub
         $SshSummary = "引导结果：$res"
     } else {
-        $SshSummary = "未授权（如需容器 SSH 控宿主机，请以管理员身份执行：.\run.bat --setup-ssh）"
+        $targetHost = "$($env:USERNAME)@host.docker.internal"
+        $sshProbe = Invoke-ProcessCapture -FileName "docker" -Arguments "compose exec -T jimi-agent-pro ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=4 `"$targetHost`" hostname"
+        if ($sshProbe.ExitCode -eq 0) {
+            $SshSummary = "✅ 容器 → 宿主机免密 SSH 已通 ($($sshProbe.StdOut.Trim()))"
+        } else {
+            $SshSummary = "未授权（如需容器 SSH 控宿主机，请以管理员身份执行：.\run.bat --setup-ssh）"
+        }
     }
 
     $SummaryStatus = "OK"

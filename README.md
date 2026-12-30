@@ -29,3 +29,4 @@
 - `Materials/` — 项目文件（容器内 /data）
 - `openclaw-sidebar/` / `adobe-bridge/` — 配套资产
 - `SMOKE-CHECK.md` — 每次升级后的验收清单
+- `REGRESSION-CHECKLIST.md` / `scripts/regression-check.sh` — 升级上游版本或改 `run.ps1` / `docker-compose.yml` 时的强制回归门禁（先跑 `bash scripts/regression-check.sh`，再过 Windows PS 5.1 复测项）

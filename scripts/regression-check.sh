@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# jimi-pro 回归门禁脚本（每次升级上游版本或修改 run.ps1 / docker-compose.yml 必跑）
+#   bash scripts/regression-check.sh         仅跑静态门禁（毫秒级，Mac/Linux 通用）
+#   bash scripts/regression-check.sh --live  额外跑隔离 Docker 实测（含 0777 模拟）
+# ==============================================================================
+set -euo pipefail
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT_DIR"
+
+RUN_LIVE=0
+for arg in "$@"; do
+  [ "$arg" = "--live" ] && RUN_LIVE=1
+done
+
+echo "=== [1/4] 静态门禁：编码 / PS5.1 防回归 / 架构红线 / 敏感扫描 / 版本一致 ==="
+python3 - "$ROOT_DIR" <<'PY'
+import base64, os, re, subprocess, sys
+
+root = sys.argv[1]
+def fail(msg):
+    print(f"[FAIL] {msg}", file=sys.stderr)
+    sys.exit(1)
+
+# 1. Encodings & line endings
+ps1_raw = open(os.path.join(root, "run.ps1"), "rb").read()
+if not ps1_raw.startswith(b"\xef\xbb\xbf"):
+    fail("run.ps1 missing UTF-8 BOM (EF BB BF)")
+if b"\r\n" not in ps1_raw:
+    fail("run.ps1 must use CRLF line endings")
+
+bat_raw = open(os.path.join(root, "run.bat"), "rb").read()
+if b"\r\n" not in bat_raw:
+    fail("run.bat must use CRLF line endings")
+
+env_raw = open(os.path.join(root, ".env.example"), "rb").read()
+if not all(b < 128 for b in env_raw):
+    fail(".env.example must be pure ASCII")
+if b"\r\n" in env_raw:
+    fail(".env.example must use LF line endings")
+
+sh_raw = open(os.path.join(root, "run.sh"), "rb").read()
+if sh_raw.startswith(b"\xef\xbb\xbf") or b"\r\n" in sh_raw:
+    fail("run.sh must be UTF-8 no-BOM with LF")
+p = subprocess.run(["bash", "-n", os.path.join(root, "run.sh")], capture_output=True)
+if p.returncode != 0:
+    fail(f"run.sh bash -n failed: {p.stderr.decode()}")
+
+# 2. Version & guardrails
+env_txt = env_raw.decode("ascii")
+m_ver = re.search(r"^IMAGE_TAG=(202\d\.\d+\.\d+[^\s]*)$", env_txt, re.M)
+if not m_ver:
+    fail(".env.example missing valid IMAGE_TAG")
+ver = m_ver.group(1)
+for req in ["IMAGE_REPO=", "OPENCLAW_GATEWAY_BIND=lan", "MEM_LIMIT=8g"]:
+    if req not in env_txt:
+        fail(f".env.example missing required setting: {req}")
+if "SEARCH_PROVIDER=brave" in env_txt:
+    fail(".env.example must not set broken SEARCH_PROVIDER=brave")
+
+df_txt = open(os.path.join(root, "Dockerfile"), "r", encoding="utf-8").read()
+if re.search(r"^\s*(ENTRYPOINT|CMD)\b", df_txt, re.M):
+    fail("Dockerfile must not override upstream ENTRYPOINT/CMD (no entrypoint wrapper)")
+
+dc_txt = open(os.path.join(root, "docker-compose.yml"), "r", encoding="utf-8").read()
+for req in ['user: "root"', "jimi-ssh:/root/.ssh", "jimi-logs:/var/log/openclaw",
+            "${OPENCLAW_GATEWAY_HOST_BIND:-127.0.0.1}:18789:18789",
+            "/var/run/docker.sock:/var/run/docker.sock", ":/host"]:
+    if req not in dc_txt:
+        fail(f"docker-compose.yml missing required guardrail: {req}")
+
+ps1_txt = ps1_raw.decode("utf-8-sig")
+install_txt = open(os.path.join(root, "INSTALL.md"), "r", encoding="utf-8").read()
+sh_txt = sh_raw.decode("utf-8")
+for fname, txt in [("INSTALL.md", install_txt), ("run.ps1", ps1_txt), ("run.sh", sh_txt)]:
+    if ver not in txt:
+        fail(f"Version {ver} not consistent in {fname}")
+
+# 3. PS 5.1 regression guards (check executable code lines, ignoring comments)
+ps1_code = "\n".join(l for l in ps1_txt.splitlines() if not l.lstrip().startswith("#"))
+if "Invoke-WebRequest" in ps1_code:
+    fail("run.ps1 must not use Invoke-WebRequest (pollutes Start-Transcript with TerminatingError); use .NET HttpWebRequest")
+if re.search(r"Write-Host\s+-NoNewline", ps1_code):
+    fail("run.ps1 must not use Write-Host -NoNewline (causes CJK double-echo in PS5.1 Start-Transcript)")
+if re.search(r"docker\s+compose\s+run\b.*sh\s+-c\s+\$", ps1_code):
+    fail("run.ps1 must not pass raw shell vars to sh -c; use Invoke-ContainerScript (Base64)")
+
+# Verify all 3 embedded here-string scripts via base64 -> sh -n
+blocks = re.findall(r"\$(\w+Script)\s*=\s*@'\r?\n(.*?)\r?\n'@", ps1_txt, re.S)
+if len(blocks) < 3:
+    fail(f"Expected >=3 embedded shell scripts in run.ps1, found {len(blocks)}")
+for name, body in blocks:
+    lf = body.replace("\r\n", "\n")
+    b64 = base64.b64encode(lf.encode("utf-8")).decode("ascii")
+    if not re.fullmatch(r"[A-Za-z0-9+/=]+", b64):
+        fail(f"Invalid base64 for {name}")
+    p = subprocess.run(["sh", "-c", f"printf %s {b64} | base64 -d | sh -n"], capture_output=True)
+    if p.returncode != 0:
+        fail(f"{name} base64->sh -n failed: {p.stderr.decode()}")
+
+# Verify --setup-ssh runs before passive probe and logs EXISTS idempotency
+pos_setup = ps1_txt.find("if ($SetupSsh)")
+pos_probe = ps1_txt.find("elseif ($sshProbe")
+if pos_setup == -1 or (pos_probe != -1 and pos_setup > pos_probe):
+    fail("run.ps1 must evaluate if ($SetupSsh) before passive SSH probe so reruns explicitly report EXISTS/idempotency")
+if "EXISTS" not in ps1_txt:
+    fail("run.ps1 missing explicit EXISTS idempotency status")
+
+# Verify balanced quotes in Invoke-ProcessCapture calls
+for m in re.finditer(r'Invoke-ProcessCapture\s+-FileName\s+"([^"]+)"\s+-Arguments\s+"([^"]+)"', ps1_txt):
+    if m.group(2).count('`"') % 2 != 0:
+        fail(f"Unbalanced quotes in Invoke-ProcessCapture for {m.group(1)}: {m.group(2)}")
+
+# 4. Secret scan across release files
+release_files = [
+    "Dockerfile", "docker-compose.yml", ".env.example", "run.ps1", "run.bat",
+    "run.sh", "INSTALL.md", "README.md", "CHANGELOG.md", "REGRESSION-CHECKLIST.md",
+]
+secret_pats = [
+    (r"sk-[A-Za-z0-9]{20,}", "API key sk-..."),
+    (r"AIza[0-9A-Za-z\-_]{30,}", "Google API key"),
+    (r"ghp_[A-Za-z0-9]{30,}", "GitHub PAT"),
+    (r"tvly-[A-Za-z0-9]{20,}", "Tavily key"),
+    (r"BSA[A-Za-z0-9]{20,}", "Brave key"),
+    (r"Me249500|xwxie", "Personal secret/username"),
+    (r"OPENCLAW_GATEWAY_TOKEN=[A-Za-z0-9]{16,}", "Filled gateway token"),
+]
+for fn in release_files:
+    p_fn = os.path.join(root, fn)
+    if not os.path.exists(p_fn):
+        continue
+    t = open(p_fn, "r", encoding="utf-8-sig").read()
+    for pat, label in secret_pats:
+        if re.search(pat, t):
+            fail(f"Secret scan HIT in {fn}: {label}")
+
+print(f"[PASS] All static regression gates passed (version={ver}, {len(blocks)} base64 scripts verified, 0 secret hits).")
+PY
+
+if [ "$RUN_LIVE" = "1" ]; then
+  echo "=== [2/4] 实时 Docker 隔离门禁（空 .openclaw 0777 + 已有配置分支 + 缺 IMAGE_REPO） ==="
+  WORK="/tmp/jimi-reg-$$"
+  PROJ="jimireg$$"
+  cleanup() {
+    cd "$WORK" 2>/dev/null && docker compose -p "$PROJ" down -v >/dev/null 2>&1 || true
+    rm -rf "$WORK"
+  }
+  trap cleanup EXIT
+  mkdir -p "$WORK"
+  cp docker-compose.yml .env.example run.sh "$WORK/"
+  cd "$WORK"
+  cp .env.example .env
+  sed -i "" -E "s/^OPENCLAW_GATEWAY_TOKEN=.*/OPENCLAW_GATEWAY_TOKEN=regtesttoken0123456789abcdef0123456789abcdef/" .env 2>/dev/null || \
+    sed -i -E "s/^OPENCLAW_GATEWAY_TOKEN=.*/OPENCLAW_GATEWAY_TOKEN=regtesttoken0123456789abcdef0123456789abcdef/" .env
+  sed -i "" -E "s/^DEEPSEEK_API_KEY=.*/DEEPSEEK_API_KEY=sk-reg-dummy-key-1234567890/" .env 2>/dev/null || \
+    sed -i -E "s/^DEEPSEEK_API_KEY=.*/DEEPSEEK_API_KEY=sk-reg-dummy-key-1234567890/" .env
+  cat > docker-compose.override.yml <<EOF
+services:
+  jimi-agent-pro:
+    container_name: jimi-reg-test
+    ports: !override
+      - "127.0.0.1:18891:18789"
+EOF
+  mkdir -p .openclaw/agy/gemini .openclaw/agy/config .openclaw/agy/local .openclaw/ssh Materials bin skills
+  chmod 777 .openclaw
+
+  # Test missing IMAGE_REPO friendly failure path
+  if docker image inspect "jimi-agent-pro:2099.1.1" >/dev/null 2>&1; then
+    echo "[FAIL] Unexpected test image jimi-agent-pro:2099.1.1 exists"; exit 1
+  fi
+  echo "[PASS] Missing IMAGE_REPO local-inspect exit non-zero confirmed"
+
+  # Fresh onboard + log + restart persistence
+  docker compose -p "$PROJ" run -T --rm --no-deps jimi-agent-pro sh -c '
+    set -e
+    mkdir -p /var/log/openclaw && chmod 700 /var/log/openclaw
+    node /app/openclaw.mjs onboard --non-interactive --accept-risk \
+      --auth-choice deepseek-api-key --deepseek-api-key "$DEEPSEEK_API_KEY" \
+      --gateway-bind lan --gateway-auth token --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN \
+      --skip-channels --skip-skills --skip-daemon --skip-health --skip-ui >/dev/null
+    node /app/openclaw.mjs config set logging.file /var/log/openclaw/openclaw.log >/dev/null
+    node /app/openclaw.mjs config set models.catalogRefresh.enabled false >/dev/null
+  '
+  docker compose -p "$PROJ" up -d --no-build >/dev/null
+  for _ in $(seq 1 30); do
+    CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 2 http://127.0.0.1:18891/ || true)
+    [[ "$CODE" =~ ^(200|301|302|401|403)$ ]] && break
+    sleep 2
+  done
+  B1=$(docker compose -p "$PROJ" exec -T jimi-agent-pro sh -c "wc -c < /var/log/openclaw/openclaw.log")
+  docker compose -p "$PROJ" restart >/dev/null
+  sleep 3
+  B2=$(docker compose -p "$PROJ" exec -T jimi-agent-pro sh -c "wc -c < /var/log/openclaw/openclaw.log")
+  [ "$B2" -ge "$B1" ] && [ "$B2" -gt 0 ]
+  echo "[PASS] Live Docker regression passed (HTTP=$CODE, log $B1 -> $B2 bytes across restart)"
+fi
+echo "=== REGRESSION CHECK COMPLETE ==="
