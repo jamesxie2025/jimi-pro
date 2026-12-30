@@ -182,6 +182,22 @@ elif args[:2] == ["devices", "approve"]:
     if r2.returncode != 0 or "无待批准请求" not in r2.stdout or "幂等跳过" not in r2.stdout:
         fail(f"r9 no-pending idempotent skip failed: {r2.stdout} {r2.stderr}")
 
+# Verify r10 chatCompletions enablement, panel.js error persistence & syntax, and INSTALL.md token step
+for fname, txt in [("run.ps1", ps1_txt), ("run.sh", sh_txt), ("INSTALL.md", install_txt)]:
+    if "chatCompletions" not in txt:
+        fail(f"{fname} missing r10 gateway.http.endpoints.chatCompletions enablement")
+panel_js_path = os.path.join(root, "openclaw-sidebar", "panel", "panel.js")
+if os.path.exists(panel_js_path):
+    pj_txt = open(panel_js_path, "r", encoding="utf-8").read()
+    if "lastSendError" not in pj_txt:
+        fail("openclaw-sidebar/panel/panel.js missing r10 lastSendError persistence guard")
+    p_js = subprocess.run(["node", "--check", panel_js_path], capture_output=True, text=True)
+    if p_js.returncode != 0:
+        fail(f"panel.js syntax check failed: {p_js.stderr}")
+if os.path.exists(mf_path):
+    if mf.get("version") != "6.1.3":
+        fail(f"openclaw-sidebar/manifest.json version expected 6.1.3, got {mf.get('version')}")
+
 # Verify --setup-ssh runs before passive probe and logs EXISTS idempotency
 pos_setup = ps1_txt.find("if ($SetupSsh)")
 pos_probe = ps1_txt.find("elseif ($sshProbe")

@@ -413,7 +413,8 @@ fi
     $oldKeyFp = ""
     if (Test-Path $fpFile) { $oldKeyFp = (Get-Content $fpFile -Encoding UTF8 -Raw).Trim() }
     $needSync = $true
-    if ($curContainerStatus -eq "running" -and (Test-Path $cfg) -and (Get-Item $cfg).Length -gt 0 -and -not $ForceBuild -and -not $NewVer -and $oldKeyFp -and ($curKeyFp -eq $oldKeyFp)) {
+    $cfgHasChatComp = (Test-Path $cfg) -and ((Get-Content $cfg -Encoding UTF8 -Raw) -match '"chatCompletions"')
+    if ($curContainerStatus -eq "running" -and $cfgHasChatComp -and (Get-Item $cfg).Length -gt 0 -and -not $ForceBuild -and -not $NewVer -and $oldKeyFp -and ($curKeyFp -eq $oldKeyFp)) {
         $needSync = $false
         $KeySyncSummary = "未变（容器运行中，.env env 引用已生效，无锁冲突）"
         Write-Host "网关运行中且 .env Key 指纹未变，跳过离线同步（零停机、无锁冲突）。"
@@ -576,6 +577,14 @@ try:
         print("[SIDEBAR] 已自动放行扩展来源：chrome-extension://dihoglbmnfbhcdkpeldbhdaidcoigjce")
 except Exception as ex:
     print(f"[SIDEBAR] allowedOrigins 同步跳过（非致命）：{ex}")
+
+# Ensure chatCompletions HTTP endpoint is enabled for Sidebar POST /v1/chat/completions (idempotent)
+try:
+    if get_cfg("gateway.http.endpoints.chatCompletions.enabled") != "true":
+        run_cli(["config", "set", "gateway.http.endpoints.chatCompletions.enabled", "true"])
+        print("[SIDEBAR] 已自动启用 chatCompletions 接口（gateway.http.endpoints.chatCompletions.enabled=true）")
+except Exception as ex:
+    print(f"[SIDEBAR] chatCompletions 启用跳过（非致命）：{ex}")
 
 with open(FP_FILE, "w", encoding="utf-8") as f:
     f.write(cur_fp + "\n")

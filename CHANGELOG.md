@@ -49,3 +49,8 @@
 ### Round 8 Multi-Instance Pending Sidebar Approval Fix (2026-12-30 r9)
 - **Strict Pending-First `--setup-sidebar` approval**: Matches pending Sidebar requests by both `displayName` and `browserOrigin` (`dihoglbmnfbhcdkpeldbhdaidcoigjce`), approves ALL pending Sidebar requests even when another browser instance (e.g. Chrome + Edge) with the same name is already paired, and only reports idempotent skip when zero pending Sidebar requests remain.
 - **Added automated multi-instance regression check**: `scripts/regression-check.sh` & `REGRESSION-CHECKLIST.md` Scenario #10 now verify existing same-name paired + new pending instance approval.
+
+### Round 9 Sidebar Send Closure (2026-12-30 r10)
+- **Auto-enabled `gateway.http.endpoints.chatCompletions.enabled=true`**: `run.ps1` and `run.sh` idempotently enable `chatCompletions` on both fresh and existing configs (preserving all other settings), fixing HTTP 404 on Sidebar send; host fast-path checks `chatCompletions` presence for seamless r9→r10 upgrades.
+- **Fixed Sidebar error-bubble wipe (`openclaw-sidebar` v6.1.3)**: `panel.js` preserves `lastSendError` across `syncHistory()` until next send or session switch, and displays an explicit missing-token hint when `OPENCLAW_GATEWAY_TOKEN` is unset.
+- **Updated docs & regression guard**: Highlighted mandatory ⚙ gateway-token step + `chatCompletions` auto-enablement in `INSTALL.md`; added `node --check panel.js` and fresh+existing `chatCompletions` assertions to `scripts/regression-check.sh` and `REGRESSION-CHECKLIST.md`.

@@ -104,8 +104,8 @@ API Key。
   - 本侧栏插件**不含屏幕控制或页面注入权限**；如需让智能体操控网页，请额外在 Chrome 应用商店安装官方 **OpenClaw Browser** 插件并共享目标标签页（官方插件负责“手”，本侧栏负责对话窗口）。
 - **四步安装与实时同步闭环（零手工改配置文件）**：
   1. **加载扩展**：Chrome 打开 `chrome://extensions`，打开右上角「开发者模式」，点「加载已解压的扩展程序」，选中包内 `openclaw-sidebar/` 目录（因内置固定公钥，扩展 ID 统一为 `dihoglbmnfbhcdkpeldbhdaidcoigjce`）。
-  2. **自动放行来源（已由启动脚本自动写入）**：`run.bat` / `run.sh` 启动时会自动将 `chrome-extension://dihoglbmnfbhcdkpeldbhdaidcoigjce` 幂等合并进 `gateway.controlUi.allowedOrigins`，客户无需手工编辑 `openclaw.json`。
-  3. **填入网关令牌**：点击浏览器工具栏 OpenClaw Sidebar 图标打开侧边栏 → 右上角 ⚙ 设置 → 确认网关地址为 `http://127.0.0.1:18789` → 填入包内 `.env` 中的 `OPENCLAW_GATEWAY_TOKEN` 并保存（切勿把令牌发到聊天框）。
+  2. **自动放行来源与发送接口（已由启动脚本自动写入）**：`run.bat` / `run.sh` 启动时会自动将 `chrome-extension://dihoglbmnfbhcdkpeldbhdaidcoigjce` 幂等合并进 `gateway.controlUi.allowedOrigins`，并自动启用侧栏发送所需的 `gateway.http.endpoints.chatCompletions.enabled=true`（`POST /v1/chat/completions`），客户无需手工编辑 `openclaw.json`。
+  3. **【必做】填入网关令牌并保存**：点击浏览器工具栏 OpenClaw Sidebar 图标打开侧边栏 → 点击右上角 **⚙ 齿轮图标**打开设置 → 确认网关地址为 `http://127.0.0.1:18789` → 从包内 `.env` 复制 `OPENCLAW_GATEWAY_TOKEN` 的值粘贴到令牌框 → 点击 **保存**（未填令牌会导致首次发送失败；切勿把令牌发到聊天框）。
   4. **批准设备配对**：首次连接侧栏会发起一次设备配对请求，运行以下命令即可自动批准并验证实时同步（也可在 Control UI → Devices 页手动点击批准）：
      - Windows：`.\run.bat --setup-sidebar`
      - Mac / Linux：`./run.sh --setup-sidebar`
