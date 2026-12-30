@@ -19,7 +19,7 @@ on:
 
 concurrency:
   group: build-image-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 env:
   IMAGE_REPO: crpi-wwpcz74kapvboxgq.cn-shenzhen.personal.cr.aliyuncs.com/jimi-pro/jimi-agent
@@ -89,7 +89,7 @@ jobs:
           - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -99,29 +99,10 @@ jobs:
           registry: ${{ env.ACR_REGISTRY }}
           username: ${{ secrets.ACR_USERNAME }}
           password: ${{ secrets.ACR_PASSWORD }}
-      # 卡死防护（2026-12-29 run 52522186596 卡推送/cache 导出 103 分钟）：
-      # 单步 25 分钟超时止损，失败自动重试一次（已推到 ACR 的层续传跳过）；
-      # cache-to 改 mode=min（单阶段 Dockerfile 命中率不变，导出体积更小）。
-      - name: Build and push native (attempt 1)
-        id: build1
-        timeout-minutes: 25
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          provenance: false
-          sbom: false
-          platforms: linux/${{ matrix.arch }}
-          push: true
-          cache-from: type=gha,scope=jimi-${{ matrix.arch }}
-          cache-to: type=gha,mode=min,scope=jimi-${{ matrix.arch }}
-          build-args: |
-            OPENCLAW_VER=${{ needs.prepare.outputs.ver }}
-            USE_CN_MIRROR=0
-            UPSTREAM_REGISTRY=ghcr.io
-          tags: ${{ env.IMAGE_REPO }}:${{ needs.prepare.outputs.ver }}-${{ matrix.arch }}
-      - name: Build and push native (attempt 2, retry on failure/timeout)
-        if: failure() && steps.build1.outcome == 'failure'
-        timeout-minutes: 25
+      # 跨境推送到深圳 ACR 较慢：单次构建+推送给足 45 分钟超时，不再重头重试；
+      # cache-to 保持 mode=min（单阶段 Dockerfile 命中率不变，导出体积更小）。
+      - name: Build and push native
+        timeout-minutes: 45
         uses: docker/build-push-action@v6
         with:
           context: .
