@@ -108,6 +108,26 @@ for fname, txt in [("run.ps1", ps1_txt), ("run.sh", sh_txt)]:
         if prov_var not in txt:
             fail(f"{fname} missing provider sync coverage for {prov_var}")
 
+# Verify r6 Sidebar fixed extension ID, allowedOrigins auto-merge, --setup-sidebar, and docs
+import hashlib, json
+expected_id = "dihoglbmnfbhcdkpeldbhdaidcoigjce"
+mf_path = os.path.join(root, "openclaw-sidebar", "manifest.json")
+if os.path.exists(mf_path):
+    mf = json.load(open(mf_path, "r", encoding="utf-8"))
+    pub_key_b64 = mf.get("key", "")
+    if not pub_key_b64:
+        fail("openclaw-sidebar/manifest.json missing deterministic public 'key'")
+    der = base64.b64decode(pub_key_b64)
+    derived_id = "".join(chr(ord("a") + int(c, 16)) for c in hashlib.sha256(der).hexdigest()[:32])
+    if derived_id != expected_id:
+        fail(f"openclaw-sidebar/manifest.json key derives {derived_id}, expected {expected_id}")
+for fname, txt in [("run.ps1", ps1_txt), ("run.sh", sh_txt)]:
+    if expected_id not in txt or "--setup-sidebar" not in txt:
+        fail(f"{fname} missing r6 Sidebar ID ({expected_id}) or --setup-sidebar support")
+for req in [expected_id, "allowedOrigins", "OPENCLAW_GATEWAY_TOKEN", "127.0.0.1:18789", "OpenClaw Browser"]:
+    if req not in install_txt:
+        fail(f"INSTALL.md missing Sidebar requirement: {req}")
+
 # Verify --setup-ssh runs before passive probe and logs EXISTS idempotency
 pos_setup = ps1_txt.find("if ($SetupSsh)")
 pos_probe = ps1_txt.find("elseif ($sshProbe")

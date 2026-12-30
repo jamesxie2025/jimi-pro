@@ -2,6 +2,7 @@
 #   .\run.bat                  默认（客户模式）：拉取阿里云 ACR 镜像并启动
 #   .\run.bat --build          本地构建模式
 #   .\run.bat --setup-ssh      引导配置 Windows OpenSSH 服务器并验证容器免密控宿主机（幂等可重跑）
+#   .\run.bat --setup-sidebar  自动放行侧栏扩展来源并批准待配对的 OpenClaw Sidebar（幂等可重跑）
 #   .\run.bat 2026.12.23       切换 .env IMAGE_TAG 为指定版本并升级
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
@@ -254,6 +255,7 @@ $SummaryStatus = "FAILED"
 $ModelSummary  = "未检查"
 $KeySyncSummary = "未检查"
 $SshSummary    = "未检查"
+$SidebarSummary = "已自动放行来源（加载 openclaw-sidebar 填令牌后可跑 .\run.bat --setup-sidebar 自动批准配对）"
 $ExitCode      = 1
 
 try {
@@ -278,15 +280,17 @@ try {
 
     # --- 参数解析（--build / --setup-ssh / 版本号自由组合）---
     $ForceBuild = $false
-    $SetupSsh   = $false
+    $SetupSsh     = $false
+    $SetupSidebar = $false
     $NewVer     = ""
     foreach ($arg in $args) {
         if ($arg -match "^202[0-9]\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)?$") { $NewVer = $arg }
         elseif ($arg -eq "--build" -or $arg -eq "-b") { $ForceBuild = $true }
         elseif ($arg -eq "--setup-ssh") { $SetupSsh = $true }
+        elseif ($arg -eq "--setup-sidebar") { $SetupSidebar = $true }
         else {
             Write-Host "未知参数：$arg"
-            Write-Host "用法：.\run.bat [--build] [--setup-ssh] [2026.12.23]"
+            Write-Host "用法：.\run.bat [--build] [--setup-ssh] [--setup-sidebar] [2026.12.23]"
             $ExitCode = 1
             return
         }
@@ -501,6 +505,31 @@ else:
         if new_primary != orig_primary:
             run_cli(["config", "set", "agents.defaults.model.primary", orig_primary])
 
+# Ensure Sidebar extension origin is allowed in gateway.controlUi.allowedOrigins (idempotent, preserves existing origins)
+REQUIRED_ORIGINS = [
+    "http://localhost:18789",
+    "http://127.0.0.1:18789",
+    "chrome-extension://dihoglbmnfbhcdkpeldbhdaidcoigjce",
+]
+try:
+    cur_origins = []
+    p_ao = run_cli(["config", "get", "gateway.controlUi.allowedOrigins", "--json"])
+    if p_ao.returncode == 0:
+        idx_a = p_ao.stdout.find("[")
+        if idx_a != -1:
+            parsed = json.loads(p_ao.stdout[idx_a:])
+            if isinstance(parsed, list):
+                cur_origins = [str(x) for x in parsed if isinstance(x, str)]
+    merged_origins = list(cur_origins)
+    for o in REQUIRED_ORIGINS:
+        if o not in merged_origins:
+            merged_origins.append(o)
+    if merged_origins != cur_origins:
+        run_cli(["config", "set", "gateway.controlUi.allowedOrigins", json.dumps(merged_origins), "--strict-json"])
+        print("[SIDEBAR] 已自动放行扩展来源：chrome-extension://dihoglbmnfbhcdkpeldbhdaidcoigjce")
+except Exception as ex:
+    print(f"[SIDEBAR] allowedOrigins 同步跳过（非致命）：{ex}")
+
 with open(FP_FILE, "w", encoding="utf-8") as f:
     f.write(cur_fp + "\n")
 
@@ -588,6 +617,52 @@ PYEOF
         }
     }
 
+
+    # --- 侧栏插件配对引导与自动批准（--setup-sidebar，Base64 无引号透传）---
+    if ($SetupSidebar) {
+        $setupSidebarScript = @'
+python3 - <<'PYEOF'
+import json, subprocess
+
+def run_cli(args):
+    return subprocess.run(["node", "/app/openclaw.mjs"] + args, capture_output=True, text=True)
+
+p = run_cli(["devices", "list", "--json"])
+idx = p.stdout.find("{")
+if p.returncode != 0 or idx == -1:
+    print("SIDEBAR_STATUS=查询设备列表失败，请确认网关已就绪")
+    raise SystemExit(0)
+
+d = json.loads(p.stdout[idx:])
+pending = d.get("pending", []) or []
+paired  = d.get("paired", []) or []
+
+approved = 0
+for item in pending:
+    name = str(item.get("displayName") or "")
+    if "sidebar" in name.lower():
+        rid = item.get("requestId") or item.get("id")
+        if rid:
+            ap = run_cli(["devices", "approve", str(rid)])
+            if ap.returncode == 0:
+                approved += 1
+                print(f"[SIDEBAR] ✅ 已自动批准配对请求：{rid} ({name})")
+
+if approved > 0:
+    print(f"SIDEBAR_STATUS=✅ 已自动批准 {approved} 个 OpenClaw Sidebar 配对请求（请查看侧栏“网关已连接 · 实时同步”）")
+elif any("sidebar" in str(x.get("displayName") or "").lower() for x in paired):
+    print("SIDEBAR_STATUS=✅ 已配对（OpenClaw Sidebar 已在配对列表，幂等跳过）")
+else:
+    print("SIDEBAR_STATUS=待连接（请在 Chrome 加载 openclaw-sidebar → ⚙ 填入 .env 令牌 → 再次执行 .\\run.bat --setup-sidebar）")
+PYEOF
+'@
+        $sbLf = $setupSidebarScript.Replace("`r`n", "`n")
+        $sbB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($sbLf))
+        $sbRes = Invoke-ProcessCapture -FileName "docker" -Arguments "compose exec -T jimi-agent-pro sh -c `"printf %s $sbB64 | base64 -d | sh`"" -EchoStdOut
+        $sbLine = ($sbRes.StdOut -split "`n" | Where-Object { $_ -match "^SIDEBAR_STATUS=" } | Select-Object -Last 1)
+        if ($sbLine) { $SidebarSummary = ($sbLine -replace "^SIDEBAR_STATUS=", "").Trim() }
+    }
+
     $SummaryStatus = "OK"
     $ExitCode = 0
 }
@@ -604,6 +679,7 @@ finally {
     Write-Host "模型状态   : $ModelSummary"
     Write-Host "持久化日志 : /var/log/openclaw/openclaw.log (Docker 卷 jimi-logs)"
     Write-Host "宿主机 SSH : $SshSummary"
+    Write-Host "侧栏扩展   : $SidebarSummary"
     Write-Host "安装日志   : $LogPath"
     Write-Host "=================================================================="
     if ($TranscriptStarted) {

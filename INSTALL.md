@@ -99,10 +99,18 @@ API Key。
   docker compose exec jimi-agent-pro openclaw config set models.catalogRefresh.enabled true
   ```
 
-### 4. 浏览器侧栏插件（可选，推荐）
-包内 `openclaw-sidebar/` 是配套的 Chrome 侧栏插件：Chrome 打开
-`chrome://extensions`，打开右上角「开发者模式」，点「加载已解压的
-扩展程序」，选中 `openclaw-sidebar` 目录即可。
+### 4. 浏览器侧栏插件（OpenClaw Sidebar · 可选，推荐）
+- **定位与边界说明**：
+  - 本侧栏插件**只连接本机回环地址 `127.0.0.1:18789`**（符合本地私有化 OpenClaw 定位，拒绝向非本机地址发送令牌，令牌仅保存在浏览器扩展后台）。
+  - 本侧栏插件**不含屏幕控制或页面注入权限**；如需让智能体操控网页，请额外在 Chrome 应用商店安装官方 **OpenClaw Browser** 插件并共享目标标签页（官方插件负责“手”，本侧栏负责对话窗口）。
+- **四步安装与实时同步闭环（零手工改配置文件）**：
+  1. **加载扩展**：Chrome 打开 `chrome://extensions`，打开右上角「开发者模式」，点「加载已解压的扩展程序」，选中包内 `openclaw-sidebar/` 目录（因内置固定公钥，扩展 ID 统一为 `dihoglbmnfbhcdkpeldbhdaidcoigjce`）。
+  2. **自动放行来源（已由启动脚本自动写入）**：`run.bat` / `run.sh` 启动时会自动将 `chrome-extension://dihoglbmnfbhcdkpeldbhdaidcoigjce` 幂等合并进 `gateway.controlUi.allowedOrigins`，客户无需手工编辑 `openclaw.json`。
+  3. **填入网关令牌**：点击浏览器工具栏 OpenClaw Sidebar 图标打开侧边栏 → 右上角 ⚙ 设置 → 确认网关地址为 `http://127.0.0.1:18789` → 填入包内 `.env` 中的 `OPENCLAW_GATEWAY_TOKEN` 并保存（切勿把令牌发到聊天框）。
+  4. **批准设备配对**：首次连接侧栏会发起一次设备配对请求，运行以下命令即可自动批准并验证实时同步（也可在 Control UI → Devices 页手动点击批准）：
+     - Windows：`.\run.bat --setup-sidebar`
+     - Mac / Linux：`./run.sh --setup-sidebar`
+     看到侧边栏顶部显示「网关已连接 · 实时同步」即完成闭环。
 
 ## 日常操作
 

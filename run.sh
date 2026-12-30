@@ -2,6 +2,7 @@
 # 吉米·智驱 v1 — 拉取 / 本地构建 / 启动
 #   ./run.sh                    拉取并启动
 #   ./run.sh --build            本地编译并启动
+#   ./run.sh --setup-sidebar    自动放行侧栏扩展来源并批准待配对的 OpenClaw Sidebar
 #   ./run.sh 2026.12.23         切换版本并拉取启动
 #   ./run.sh 2026.12.23 --build 切换版本并本地编译启动
 set -euo pipefail
@@ -21,11 +22,12 @@ if [ ! -f .env ]; then
 fi
 
 # 2. 解析参数
-FORCE_BUILD=0; NEW_VER=""
+FORCE_BUILD=0; SETUP_SIDEBAR=0; NEW_VER=""
 for arg in "$@"; do
   if [[ "$arg" =~ ^202[0-9]\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)?$ ]]; then NEW_VER="$arg"
   elif [ "$arg" = "--build" ] || [ "$arg" = "-b" ]; then FORCE_BUILD=1
-  else echo "用法: ./run.sh [--build] [2026.12.23]"; exit 1; fi
+  elif [ "$arg" = "--setup-sidebar" ]; then SETUP_SIDEBAR=1
+  else echo "用法: ./run.sh [--build] [--setup-sidebar] [2026.12.23]"; exit 1; fi
 done
 
 if [ -n "$NEW_VER" ]; then
@@ -203,6 +205,31 @@ else:
         if new_primary != orig_primary:
             run_cli(["config", "set", "agents.defaults.model.primary", orig_primary])
 
+# Ensure Sidebar extension origin is allowed in gateway.controlUi.allowedOrigins (idempotent, preserves existing origins)
+REQUIRED_ORIGINS = [
+    "http://localhost:18789",
+    "http://127.0.0.1:18789",
+    "chrome-extension://dihoglbmnfbhcdkpeldbhdaidcoigjce",
+]
+try:
+    cur_origins = []
+    p_ao = run_cli(["config", "get", "gateway.controlUi.allowedOrigins", "--json"])
+    if p_ao.returncode == 0:
+        idx_a = p_ao.stdout.find("[")
+        if idx_a != -1:
+            parsed = json.loads(p_ao.stdout[idx_a:])
+            if isinstance(parsed, list):
+                cur_origins = [str(x) for x in parsed if isinstance(x, str)]
+    merged_origins = list(cur_origins)
+    for o in REQUIRED_ORIGINS:
+        if o not in merged_origins:
+            merged_origins.append(o)
+    if merged_origins != cur_origins:
+        run_cli(["config", "set", "gateway.controlUi.allowedOrigins", json.dumps(merged_origins), "--strict-json"])
+        print("[SIDEBAR] 已自动放行扩展来源：chrome-extension://dihoglbmnfbhcdkpeldbhdaidcoigjce")
+except Exception as ex:
+    print(f"[SIDEBAR] allowedOrigins 同步跳过（非致命）：{ex}")
+
 with open(FP_FILE, "w", encoding="utf-8") as f:
     f.write(cur_fp + "\n")
 
@@ -233,6 +260,33 @@ for _ in $(seq 1 60); do
     echo "版本: ${IMAGE_TAG} | 访问地址: http://localhost:18789 | 令牌位置: ${ROOT_DIR}/.env"
     echo "Key 同步: ${KEY_SYNC_STATUS}"
     echo "持久化日志: /var/log/openclaw/openclaw.log (Docker 卷 jimi-logs)"
+    if [ "$SETUP_SIDEBAR" = "1" ]; then
+      docker compose exec -T jimi-agent-pro python3 - <<'PYEOF'
+import json, subprocess
+def run_cli(args):
+    return subprocess.run(["node", "/app/openclaw.mjs"] + args, capture_output=True, text=True)
+p = run_cli(["devices", "list", "--json"])
+idx = p.stdout.find("{")
+if p.returncode != 0 or idx == -1:
+    print("侧栏扩展: 查询设备列表失败")
+    raise SystemExit(0)
+d = json.loads(p.stdout[idx:])
+approved = 0
+for item in d.get("pending", []) or []:
+    name = str(item.get("displayName") or "")
+    if "sidebar" in name.lower():
+        rid = item.get("requestId") or item.get("id")
+        if rid and run_cli(["devices", "approve", str(rid)]).returncode == 0:
+            approved += 1
+if approved > 0:
+    print(f"侧栏扩展: ✅ 已自动批准 {approved} 个 OpenClaw Sidebar 配对请求")
+elif any("sidebar" in str(x.get("displayName") or "").lower() for x in (d.get("paired", []) or [])):
+    print("侧栏扩展: ✅ 已配对（OpenClaw Sidebar，幂等跳过）")
+else:
+    print("侧栏扩展: 待连接（Chrome 加载 openclaw-sidebar → ⚙ 填 .env 令牌 → 再跑 ./run.sh --setup-sidebar）")
+PYEOF
+    fi
+
     if [ "$SSH_NEW" = "1" ] && [ -f .openclaw/ssh/id_ed25519.pub ]; then
       echo "🔑 已生成容器 SSH 公钥: ${ROOT_DIR}/.openclaw/ssh/id_ed25519.pub"
       echo "   如需控宿主机，请确认后执行：mkdir -p ~/.ssh && cat \"${ROOT_DIR}/.openclaw/ssh/id_ed25519.pub\" >> ~/.ssh/authorized_keys"

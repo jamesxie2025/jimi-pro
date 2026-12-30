@@ -44,3 +44,4 @@ bash scripts/regression-check.sh --live
 | 7 | **`IMAGE_TAG` 切版升级** | 执行 `.\run.bat <目标版本号>` | 自动更新 `.env` 中 `IMAGE_TAG` 一处，拉取对应镜像并平滑重启 |
 | 8 | **`--setup-ssh` 首次 + 重跑幂等** | 管理员 PowerShell 执行 `.\run.bat --setup-ssh` 两次 | 首次写入正确 `authorized_keys`（管理员走 `C:\ProgramData\ssh\administrators_authorized_keys` + ACL）并验证 `hostname` 通过；**第二次必须显式打印 `EXISTS`（不重复追加）且验证通过** |
 | 9 | **异常分支（无 Key / 缺 `IMAGE_REPO`）** | (a) 全空 Key 首次启动，再填 Key 重跑；(b) 清空 `IMAGE_REPO=` + 改不存在 `IMAGE_TAG=2099.1.1` | (a) 首次回退 `setup --baseline`，填 Key 重跑后自动绑定模型（无需手删 `openclaw.json`）；(b) 输出友好中文提示 `MISSING_IMAGE`（非 `NativeCommandError`）并退出码 1 |
+| 10 | **Sidebar 侧栏全新安装闭环** | 加载 `openclaw-sidebar/` → 核对扩展 ID 为 `dihoglbmnfbhcdkpeldbhdaidcoigjce` → ⚙ 填 `.env` 令牌 → 运行 `.\run.bat --setup-sidebar` | `gateway.controlUi.allowedOrigins` 已自动含 `chrome-extension://dihoglbmnfbhcdkpeldbhdaidcoigjce`（无需手改 `openclaw.json`）；`--setup-sidebar` 自动批准待配对的 `OpenClaw Sidebar` 请求（重跑报已配对幂等）；侧栏显示「网关已连接 · 实时同步」 |

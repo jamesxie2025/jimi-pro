@@ -30,3 +30,9 @@
 - **Auto-migration & multi-key sync on every run**: Existing installs with legacy plaintext profiles (e.g. `sk-test` from r4) are automatically migrated via native `openclaw models auth logout` + `onboard --secret-input-mode ref` while preserving existing default model; adding or changing any of the 3 keys in `.env` takes effect on next `run.bat` / `run.sh` with zero manual config edits.
 - **Secret-free key sync status in summary**: End summary explicitly reports `Key 同步: 已更新 / 未变 / 未配置` via SHA256 fingerprint only (never prints key values); removed old manual `openclaw.json` deletion tip.
 - **Updated regression gate**: Added `ho` static-audit-first workflow rule and key-swap regression scenario to `REGRESSION-CHECKLIST.md` and `scripts/regression-check.sh`.
+
+### Round 5 Sidebar Install Closure (2026-12-30 r6)
+- **Deterministic Sidebar Extension ID**: Added MV3 public `"key"` to `openclaw-sidebar/manifest.json` so unpacked extension ID is fixed to `dihoglbmnfbhcdkpeldbhdaidcoigjce` on all Windows/macOS/Linux installs.
+- **Auto-configured `gateway.controlUi.allowedOrigins`**: `run.ps1` and `run.sh` automatically merge `chrome-extension://dihoglbmnfbhcdkpeldbhdaidcoigjce` (preserving existing origins) into `gateway.controlUi.allowedOrigins` with zero manual config edits.
+- **One-command Sidebar pairing approval (`--setup-sidebar`)**: Added `.\run.bat --setup-sidebar` / `./run.sh --setup-sidebar` to auto-approve pending `OpenClaw Sidebar` device pairing requests (idempotent on rerun).
+- **Updated docs & regression guard**: Documented full 4-step Sidebar setup, loopback-only scope (`127.0.0.1:18789`), and official OpenClaw Browser extension boundary in `INSTALL.md`; added Scenario #10 to `REGRESSION-CHECKLIST.md` and automated manifest-key/ID checks to `scripts/regression-check.sh`.
