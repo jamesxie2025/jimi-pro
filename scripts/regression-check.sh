@@ -85,10 +85,10 @@ if re.search(r"Write-Host\s+-NoNewline", ps1_code):
 if re.search(r"docker\s+compose\s+run\b.*sh\s+-c\s+\$", ps1_code):
     fail("run.ps1 must not pass raw shell vars to sh -c; use Invoke-ContainerScript (Base64)")
 
-# Verify all 3 embedded here-string scripts via base64 -> sh -n
+# Verify all embedded here-string scripts via base64 -> sh -n
 blocks = re.findall(r"\$(\w+Script)\s*=\s*@'\r?\n(.*?)\r?\n'@", ps1_txt, re.S)
-if len(blocks) < 3:
-    fail(f"Expected >=3 embedded shell scripts in run.ps1, found {len(blocks)}")
+if len(blocks) < 2:
+    fail(f"Expected >=2 embedded shell scripts in run.ps1, found {len(blocks)}")
 for name, body in blocks:
     lf = body.replace("\r\n", "\n")
     b64 = base64.b64encode(lf.encode("utf-8")).decode("ascii")
@@ -97,6 +97,16 @@ for name, body in blocks:
     p = subprocess.run(["sh", "-c", f"printf %s {b64} | base64 -d | sh -n"], capture_output=True)
     if p.returncode != 0:
         fail(f"{name} base64->sh -n failed: {p.stderr.decode()}")
+
+# Verify r5 .env Key source-of-truth guards in run.ps1 & run.sh
+for fname, txt in [("run.ps1", ps1_txt), ("run.sh", sh_txt)]:
+    if "--secret-input-mode" not in txt or "KEY_SYNC_STATUS" not in txt:
+        fail(f"{fname} missing r5 --secret-input-mode ref / KEY_SYNC_STATUS key sync")
+    if "删除 .openclaw/openclaw.json" in txt:
+        fail(f"{fname} must not tell user to manually delete .openclaw/openclaw.json")
+    for prov_var in ["GEMINI_API_KEY", "DEEPSEEK_API_KEY", "OPENROUTER_API_KEY"]:
+        if prov_var not in txt:
+            fail(f"{fname} missing provider sync coverage for {prov_var}")
 
 # Verify --setup-ssh runs before passive probe and logs EXISTS idempotency
 pos_setup = ps1_txt.find("if ($SetupSsh)")

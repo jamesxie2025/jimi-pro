@@ -24,3 +24,9 @@
 - **Fixed console CJK double-echo**: Replaced `Write-Host -NoNewline` CJK dot-polling with clean single-line status updates.
 - **Hardened empty `IMAGE_REPO` handling**: Strips inline comments/whitespace and exits cleanly with `MISSING_IMAGE` friendly prompt.
 - **Added permanent regression guard**: `scripts/regression-check.sh` + `REGRESSION-CHECKLIST.md` (mandatory gate for all future version bumps and script/compose updates).
+
+### Round 4 Key-Sync Closure (2026-12-30 r5)
+- **Restored `.env` as live single source of truth for API keys**: Switched native `openclaw onboard` in `run.ps1` and `run.sh` to `--secret-input-mode ref` across all 3 providers (`GEMINI_API_KEY`, `DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`).
+- **Auto-migration & multi-key sync on every run**: Existing installs with legacy plaintext profiles (e.g. `sk-test` from r4) are automatically migrated via native `openclaw models auth logout` + `onboard --secret-input-mode ref` while preserving existing default model; adding or changing any of the 3 keys in `.env` takes effect on next `run.bat` / `run.sh` with zero manual config edits.
+- **Secret-free key sync status in summary**: End summary explicitly reports `Key 同步: 已更新 / 未变 / 未配置` via SHA256 fingerprint only (never prints key values); removed old manual `openclaw.json` deletion tip.
+- **Updated regression gate**: Added `ho` static-audit-first workflow rule and key-swap regression scenario to `REGRESSION-CHECKLIST.md` and `scripts/regression-check.sh`.

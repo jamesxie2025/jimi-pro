@@ -86,7 +86,7 @@ function Invoke-DockerStream {
     }
 }
 
-# 使用纯 .NET HttpWebRequest 探测网关 HTTP 就绪，避免 Invoke-WebRequest 在 Start-Transcript 中写入 TerminatingError 噪音
+# 使用纯 .NET HttpWebRequest 探测网关 HTTP 就绪，避免在 Start-Transcript 中写入 TerminatingError 噪音
 function Test-GatewayHttpReady {
     param([string]$Url = "http://127.0.0.1:18789/", [int]$TimeoutMs = 2000)
     try {
@@ -169,7 +169,6 @@ function Setup-HostSsh([string]$PubKeyPath) {
         return "EMPTY_PUBKEY"
     }
 
-    # 1. 检测 OpenSSH Server (sshd)
     $sshd = Get-Service -Name sshd -ErrorAction SilentlyContinue
     if (-not $sshd) {
         Write-Host "[SSH] 未检测到 Windows OpenSSH 服务器 (sshd)。"
@@ -204,7 +203,6 @@ function Setup-HostSsh([string]$PubKeyPath) {
         }
     }
 
-    # 2. 区分管理员账号与普通账号写入对应 authorized_keys（幂等去重并显式汇报 EXISTS / ADDED）
     $isAdmin = Test-IsAdmin
     $inAdminGroup = $false
     try {
@@ -238,7 +236,6 @@ function Setup-HostSsh([string]$PubKeyPath) {
         }
     }
 
-    # 3. 容器内实测免密 SSH 到宿主机
     Write-Host "[SSH] 正在验证容器 → 宿主机免密连接 ($env:USERNAME@host.docker.internal)..."
     $targetHost = "$($env:USERNAME)@host.docker.internal"
     $probe = Invoke-ProcessCapture -FileName "docker" -Arguments "compose exec -T jimi-agent-pro ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=6 `"$targetHost`" hostname"
@@ -255,6 +252,7 @@ function Setup-HostSsh([string]$PubKeyPath) {
 
 $SummaryStatus = "FAILED"
 $ModelSummary  = "未检查"
+$KeySyncSummary = "未检查"
 $SshSummary    = "未检查"
 $ExitCode      = 1
 
@@ -387,59 +385,146 @@ fi
         Write-Host "⚠️ 容器 SSH 密钥卷初始化出现警告（exit=$($sshInit.ExitCode)）：$($sshInit.Output)"
     }
 
-    # --- 首次空目录原生初始化 openclaw.json（Base64 无引号透传防 PS5.1 截断）---
-    $cfg = ".openclaw\openclaw.json"
-    if (-not (Test-Path $cfg) -or (Get-Item $cfg).Length -eq 0) {
-        Write-Host "首次启动：正在初始化 .openclaw/openclaw.json（自动绑定模型、持久化日志与本地模型目录）..."
-        $initScript = @'
+    # --- 统一初始化与 .env Key 真源同步（首次与已有配置均执行，支持 Gemini/DeepSeek/OpenRouter 三家 env 引用）---
+    Write-Host "正在同步 .env 模型 Key（env 引用真源）与持久化日志配置..."
+    $syncKeysScript = @'
 set -e
 mkdir -p /var/log/openclaw
 chmod 700 /var/log/openclaw
-if [ -n "${GEMINI_API_KEY:-}" ]; then
-  echo "[INIT] 检测到 GEMINI_API_KEY，调用原生 onboard 绑定默认 Gemini 模型..."
-  node /app/openclaw.mjs onboard --non-interactive --accept-risk \
-    --auth-choice gemini-api-key --gemini-api-key "$GEMINI_API_KEY" \
-    --gateway-bind lan --gateway-auth token --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN \
-    --skip-channels --skip-skills --skip-daemon --skip-health --skip-ui
-elif [ -n "${DEEPSEEK_API_KEY:-}" ]; then
-  echo "[INIT] 检测到 DEEPSEEK_API_KEY，调用原生 onboard 绑定默认 DeepSeek 模型..."
-  node /app/openclaw.mjs onboard --non-interactive --accept-risk \
-    --auth-choice deepseek-api-key --deepseek-api-key "$DEEPSEEK_API_KEY" \
-    --gateway-bind lan --gateway-auth token --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN \
-    --skip-channels --skip-skills --skip-daemon --skip-health --skip-ui
-elif [ -n "${OPENROUTER_API_KEY:-}" ]; then
-  echo "[INIT] 检测到 OPENROUTER_API_KEY，调用原生 onboard 绑定默认 OpenRouter 模型..."
-  node /app/openclaw.mjs onboard --non-interactive --accept-risk \
-    --auth-choice openrouter-api-key --openrouter-api-key "$OPENROUTER_API_KEY" \
-    --gateway-bind lan --gateway-auth token --gateway-token-ref-env OPENCLAW_GATEWAY_TOKEN \
-    --skip-channels --skip-skills --skip-daemon --skip-health --skip-ui
-else
-  echo "[INIT] 未在 .env 检测到模型 Key，调用原生 setup --baseline 生成基线配置..."
-  node /app/openclaw.mjs setup --baseline
-fi
-node /app/openclaw.mjs config set logging.file /var/log/openclaw/openclaw.log >/dev/null
-node /app/openclaw.mjs config set models.catalogRefresh.enabled false >/dev/null
+python3 - <<'PYEOF'
+import hashlib, json, os, subprocess, sys
+
+CFG = "/root/.openclaw/openclaw.json"
+FP_FILE = "/root/.openclaw/.env-keys.sha256"
+# Priority order: Gemini > DeepSeek > OpenRouter (onboard in reverse so highest priority becomes default primary when unset)
+PROVIDERS = [
+    ("openrouter", "OPENROUTER_API_KEY", "openrouter-api-key"),
+    ("deepseek",   "DEEPSEEK_API_KEY",   "deepseek-api-key"),
+    ("google",     "GEMINI_API_KEY",     "gemini-api-key"),
+]
+
+def run_cli(args, check=False):
+    return subprocess.run(["node", "/app/openclaw.mjs"] + args, capture_output=True, text=True, check=check)
+
+def get_cfg(key):
+    p = run_cli(["config", "get", key])
+    if p.returncode != 0:
+        return ""
+    lines = [l.strip().strip('"') for l in p.stdout.splitlines() if l.strip() and not l.startswith(("OpenClaw ", "│", "◇"))]
+    val = lines[-1] if lines else ""
+    return "" if val in ("undefined", "null") else val
+
+def onboard_ref(choice):
+    p = run_cli([
+        "onboard", "--non-interactive", "--accept-risk",
+        "--secret-input-mode", "ref", "--auth-choice", choice,
+        "--gateway-bind", "lan", "--gateway-auth", "token",
+        "--gateway-token-ref-env", "OPENCLAW_GATEWAY_TOKEN",
+        "--skip-channels", "--skip-skills", "--skip-daemon", "--skip-health", "--skip-ui",
+    ])
+    if p.returncode != 0:
+        sys.stderr.write(p.stderr or p.stdout)
+        sys.exit(p.returncode)
+
+def get_models_status():
+    p = run_cli(["models", "status", "--json"])
+    if p.returncode != 0:
+        return {}
+    idx = p.stdout.find("{")
+    if idx == -1:
+        return {}
+    try:
+        return json.loads(p.stdout[idx:])
+    except Exception:
+        return {}
+
+filled = [(prov, var, choice) for (prov, var, choice) in PROVIDERS if os.environ.get(var, "").strip()]
+# Compute secret-free SHA256 fingerprint of the 3 .env keys
+h = hashlib.sha256()
+for _, var, _ in PROVIDERS:
+    h.update(f"{var}={os.environ.get(var, '').strip()}\n".encode("utf-8"))
+cur_fp = h.hexdigest()
+old_fp = ""
+if os.path.exists(FP_FILE):
+    try:
+        old_fp = open(FP_FILE, "r", encoding="utf-8").read().strip()
+    except Exception:
+        pass
+
+fresh = (not os.path.exists(CFG)) or (os.path.getsize(CFG) == 0)
+changed_providers = []
+
+if fresh:
+    if filled:
+        for prov, var, choice in filled:
+            print(f"[INIT] 检测到 {var}，以原生 env 引用模式绑定 {prov}...")
+            onboard_ref(choice)
+            changed_providers.append(prov)
+    else:
+        print("[INIT] 未在 .env 检测到模型 Key，调用原生 setup --baseline 生成基线配置...")
+        p = run_cli(["setup", "--baseline"])
+        if p.returncode != 0:
+            sys.stderr.write(p.stderr or p.stdout)
+            sys.exit(p.returncode)
+    run_cli(["config", "set", "logging.file", "/var/log/openclaw/openclaw.log"])
+    run_cli(["config", "set", "models.catalogRefresh.enabled", "false"])
+else:
+    # Existing openclaw.json: ensure safe logging.file if unset
+    if not get_cfg("logging.file"):
+        run_cli(["config", "set", "logging.file", "/var/log/openclaw/openclaw.log"])
+    orig_primary = get_cfg("agents.defaults.model.primary")
+    st = get_models_status()
+    prov_map = {p.get("provider"): p for p in st.get("auth", {}).get("providers", [])}
+
+    for prov, var, choice in filled:
+        pinfo = prov_map.get(prov, {})
+        labels = pinfo.get("profiles", {}).get("labels", []) or []
+        plaintext_ids = [lbl.split("=", 1)[0] for lbl in labels if "ref(env:" not in lbl and "=" in lbl]
+        has_env_ref = any("ref(env:" in lbl for lbl in labels)
+
+        eff_kind = pinfo.get("effective", {}).get("kind", "")
+        # 1. Remove any stale plaintext profiles (e.g. from r4): OpenClaw immediately falls back to live env:<VAR>
+        if plaintext_ids:
+            for pid in plaintext_ids:
+                print(f"[KEY-SYNC] 移除旧明文档案 {pid}，恢复 .env 实时真源 (env:{var})...")
+                run_cli(["models", "auth", "logout", pid, "--yes"])
+            changed_providers.append(prov)
+        # 2. Bind newly added key when primary was unset, or deepseek provider plugin/auth not yet active
+        elif not has_env_ref and eff_kind != "env" and (not orig_primary or prov == "deepseek"):
+            print(f"[KEY-SYNC] 检测到新增 {var}，以原生 env 引用模式绑定 {prov}...")
+            onboard_ref(choice)
+            changed_providers.append(prov)
+
+    # Preserve user's existing primary model if it was already configured before syncing
+    if orig_primary and changed_providers:
+        new_primary = get_cfg("agents.defaults.model.primary")
+        if new_primary != orig_primary:
+            run_cli(["config", "set", "agents.defaults.model.primary", orig_primary])
+
+with open(FP_FILE, "w", encoding="utf-8") as f:
+    f.write(cur_fp + "\n")
+
+active_names = [prov for prov, _, _ in reversed(filled)]
+if not filled:
+    print("KEY_SYNC_STATUS=未配置（请在 .env 填入 GEMINI_API_KEY / DEEPSEEK_API_KEY / OPENROUTER_API_KEY 后重新运行，无需手动改配置）")
+elif fresh or changed_providers or (old_fp and cur_fp != old_fp):
+    print("KEY_SYNC_STATUS=已更新（.env env 引用已同步生效：" + ", ".join(active_names) + "）")
+else:
+    print("KEY_SYNC_STATUS=未变（.env env 引用已生效：" + ", ".join(active_names) + "）")
+PYEOF
+
 '@
-        $initRes = Invoke-ContainerScript -Script $initScript -EchoStdOut
-        if ($initRes.ExitCode -ne 0 -or -not (Test-Path $cfg) -or (Get-Item $cfg).Length -eq 0) {
-            Write-Host "❌ 首次初始化失败（exit=$($initRes.ExitCode)），未能生成 .openclaw/openclaw.json："
-            if ($initRes.StdErr) { Write-Host $initRes.StdErr.Trim() }
-            Write-Host "请查看上方输出或 $LogPath"
-            $ExitCode = 1
-            return
-        }
-    } else {
-        # 已有配置不覆盖用户设置，仅确保安全日志卷目录存在且未设置 logging.file 时补齐
-        $logFixScript = @'
-mkdir -p /var/log/openclaw
-chmod 700 /var/log/openclaw
-CUR=$(node /app/openclaw.mjs config get logging.file 2>/dev/null || true)
-if [ -z "$CUR" ] || [ "$CUR" = "undefined" ] || [ "$CUR" = "null" ]; then
-  node /app/openclaw.mjs config set logging.file /var/log/openclaw/openclaw.log >/dev/null 2>&1 || true
-fi
-'@
-        Invoke-ContainerScript -Script $logFixScript | Out-Null
+    $syncRes = Invoke-ContainerScript -Script $syncKeysScript -EchoStdOut
+    $cfg = ".openclaw\openclaw.json"
+    if ($syncRes.ExitCode -ne 0 -or -not (Test-Path $cfg) -or (Get-Item $cfg).Length -eq 0) {
+        Write-Host "❌ 配置初始化/Key 同步失败（exit=$($syncRes.ExitCode)）："
+        if ($syncRes.StdErr) { Write-Host $syncRes.StdErr.Trim() }
+        Write-Host "请查看上方输出或 $LogPath"
+        $ExitCode = 1
+        return
     }
+    $syncLine = ($syncRes.StdOut -split "`n" | Where-Object { $_ -match "^KEY_SYNC_STATUS=" } | Select-Object -Last 1)
+    if ($syncLine) { $KeySyncSummary = ($syncLine -replace "^KEY_SYNC_STATUS=", "").Trim() }
 
     $upRc = Invoke-DockerStream -DockerArgs @("compose", "up", "-d", "--no-build")
     if ($upRc -ne 0) {
@@ -485,7 +570,7 @@ fi
     if ($primaryModel -and $primaryModel -ne "undefined" -and $primaryModel -ne "null") {
         $ModelSummary = "已配置默认模型：$primaryModel"
     } else {
-        $ModelSummary = "⚠️ 尚未配置默认模型（请编辑 .env 填入 GEMINI_API_KEY / DEEPSEEK_API_KEY 后删除 .openclaw/openclaw.json 重跑，或执行：docker compose exec jimi-agent-pro openclaw onboard）"
+        $ModelSummary = "⚠️ 尚未配置默认模型（请编辑 .env 填入 GEMINI_API_KEY / DEEPSEEK_API_KEY / OPENROUTER_API_KEY 后直接双击 run.bat，无需手动改配置）"
     }
 
     # --- 检查 / 引导配置容器 SSH 控制宿主机（--setup-ssh 优先执行，重跑显式输出 EXISTS 幂等状态）---
@@ -515,6 +600,7 @@ finally {
     Write-Host "镜像版本   : $($env:IMAGE_REPO):$($env:IMAGE_TAG)"
     Write-Host "访问地址   : http://localhost:18789"
     Write-Host "网关令牌   : $(Join-Path $PSScriptRoot '.env') (OPENCLAW_GATEWAY_TOKEN)"
+    Write-Host "Key 同步   : $KeySyncSummary"
     Write-Host "模型状态   : $ModelSummary"
     Write-Host "持久化日志 : /var/log/openclaw/openclaw.log (Docker 卷 jimi-logs)"
     Write-Host "宿主机 SSH : $SshSummary"
