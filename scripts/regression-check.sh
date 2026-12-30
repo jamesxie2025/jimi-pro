@@ -138,6 +138,50 @@ if "Get-EnvKeysFingerprint" not in ps1_txt or "compose stop jimi-agent-pro" not 
 if "docker compose stop jimi-agent-pro" not in sh_txt or ".env-keys.sha256" not in sh_txt:
     fail("run.sh missing r8 host fingerprint fast-path or stop-before-sync lock guard")
 
+# Verify r9 multi-instance pending-first Sidebar approval (existing Chrome paired + new Edge pending -> MUST approve!)
+import tempfile as _tf
+m_sb = re.search(r"\$setupSidebarScript\s*=\s*@'\r?\n(.*?)\r?\n'@", ps1_txt, re.S)
+if not m_sb:
+    fail("run.ps1 missing $setupSidebarScript")
+sb_py = re.search(r"python3 - <<'PYEOF'\r?\n(.*?)\r?\nPYEOF", m_sb.group(1), re.S).group(1).replace("\r\n", "\n")
+with _tf.TemporaryDirectory() as _td:
+    # Mock devices list: 1 paired Chrome Sidebar + 2 pending Edge Sidebars (one by displayName, one by browserOrigin only)
+    mock_log = os.path.join(_td, "approved.log")
+    mock_script = os.path.join(_td, "mock_oc.py")
+    open(mock_script, "w", encoding="utf-8").write(f'''
+import json, sys
+args = sys.argv[1:]
+if args[:3] == ["devices", "list", "--json"]:
+    mode = open("{os.path.join(_td, 'mode')}").read().strip()
+    pending = []
+    if mode == "with_pending":
+        pending = [
+            {{"requestId": "req-edge-1", "displayName": "OpenClaw Sidebar", "browserOrigin": "chrome-extension://dihoglbmnfbhcdkpeldbhdaidcoigjce"}},
+            {{"requestId": "req-edge-2", "displayName": None, "browserOrigin": "chrome-extension://dihoglbmnfbhcdkpeldbhdaidcoigjce"}},
+        ]
+    print(json.dumps({{
+        "pending": pending,
+        "paired": [{{"deviceId": "chrome-dev-1", "displayName": "OpenClaw Sidebar", "browserOrigin": "chrome-extension://dihoglbmnfbhcdkpeldbhdaidcoigjce"}}],
+    }}))
+elif args[:2] == ["devices", "approve"]:
+    open("{mock_log}", "a").write(args[2] + "\\n")
+    print("Approved", args[2])
+''')
+    test_py = sb_py.replace('["node", "/app/openclaw.mjs"]', f'["python3", "{mock_script}"]')
+    # Case 1: existing same-name paired + new pending -> MUST approve both, NOT skip!
+    open(os.path.join(_td, "mode"), "w").write("with_pending")
+    r1 = subprocess.run(["python3", "-c", test_py], capture_output=True, text=True)
+    if r1.returncode != 0 or "已自动批准 2 个" not in r1.stdout or "幂等跳过" in r1.stdout:
+        fail(f"r9 multi-instance pending approval failed: {r1.stdout} {r1.stderr}")
+    approved_ids = open(mock_log).read().splitlines()
+    if approved_ids != ["req-edge-1", "req-edge-2"]:
+        fail(f"r9 expected both pending Edge requests approved, got {approved_ids}")
+    # Case 2: 0 pending + existing paired -> MUST report idempotent skip
+    open(os.path.join(_td, "mode"), "w").write("no_pending")
+    r2 = subprocess.run(["python3", "-c", test_py], capture_output=True, text=True)
+    if r2.returncode != 0 or "无待批准请求" not in r2.stdout or "幂等跳过" not in r2.stdout:
+        fail(f"r9 no-pending idempotent skip failed: {r2.stdout} {r2.stderr}")
+
 # Verify --setup-ssh runs before passive probe and logs EXISTS idempotency
 pos_setup = ps1_txt.find("if ($SetupSsh)")
 pos_probe = ps1_txt.find("elseif ($sshProbe")

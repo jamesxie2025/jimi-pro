@@ -45,3 +45,7 @@
 - **Eliminated `gateway.state.lock` contention**: Added host-side SHA256 key-fingerprint fast-path (skips one-shot sync container when Gateway is already running and `.env` keys are unchanged, keeping `--setup-sidebar` / `--setup-ssh` / unchanged reruns zero-downtime and lock-free) and automatic `docker compose stop jimi-agent-pro` before `syncKeysScript` whenever `.env` keys actually change.
 - **Hardened `syncKeysScript`**: Never silently treats a failed `models status --json` as empty; checks `openclaw.json` `plugins.entries.deepseek.enabled` to prevent false re-onboard.
 - **Updated regression checklist & static gate**: Added running-gateway key-swap, running `--setup-sidebar`/`--setup-ssh`, and unchanged-rerun no-lock assertions.
+
+### Round 8 Multi-Instance Pending Sidebar Approval Fix (2026-12-30 r9)
+- **Strict Pending-First `--setup-sidebar` approval**: Matches pending Sidebar requests by both `displayName` and `browserOrigin` (`dihoglbmnfbhcdkpeldbhdaidcoigjce`), approves ALL pending Sidebar requests even when another browser instance (e.g. Chrome + Edge) with the same name is already paired, and only reports idempotent skip when zero pending Sidebar requests remain.
+- **Added automated multi-instance regression check**: `scripts/regression-check.sh` & `REGRESSION-CHECKLIST.md` Scenario #10 now verify existing same-name paired + new pending instance approval.

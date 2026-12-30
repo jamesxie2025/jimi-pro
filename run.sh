@@ -289,30 +289,39 @@ for _ in $(seq 1 60); do
     if [ "$SETUP_SIDEBAR" = "1" ]; then
       docker compose exec -T jimi-agent-pro python3 - <<'PYEOF'
 import json, subprocess
+SIDEBAR_EXT_ID = "dihoglbmnfbhcdkpeldbhdaidcoigjce"
 def run_cli(args):
     return subprocess.run(["node", "/app/openclaw.mjs"] + args, capture_output=True, text=True)
+def is_sidebar(item):
+    name = str(item.get("displayName") or "").lower()
+    origin = str(item.get("browserOrigin") or "").lower()
+    return ("sidebar" in name) or (SIDEBAR_EXT_ID in origin)
 p = run_cli(["devices", "list", "--json"])
 idx = p.stdout.find("{")
 if p.returncode != 0 or idx == -1:
     print("侧栏扩展: 查询设备列表失败")
     raise SystemExit(0)
 d = json.loads(p.stdout[idx:])
-approved = 0
-for item in d.get("pending", []) or []:
-    name = str(item.get("displayName") or "")
-    if "sidebar" in name.lower():
+pending_sb = [x for x in (d.get("pending", []) or []) if is_sidebar(x)]
+paired_sb  = [x for x in (d.get("paired", []) or []) if is_sidebar(x)]
+if pending_sb:
+    approved = 0; failed = 0
+    for item in pending_sb:
         rid = item.get("requestId") or item.get("id")
         if rid and run_cli(["devices", "approve", str(rid)]).returncode == 0:
             approved += 1
-if approved > 0:
-    print(f"侧栏扩展: ✅ 已自动批准 {approved} 个 OpenClaw Sidebar 配对请求")
-elif any("sidebar" in str(x.get("displayName") or "").lower() for x in (d.get("paired", []) or [])):
-    print("侧栏扩展: ✅ 已配对（OpenClaw Sidebar，幂等跳过）")
+        else:
+            failed += 1
+    if failed > 0:
+        print(f"侧栏扩展: ⚠️ 待批准 Sidebar 请求 {len(pending_sb)} 个：已批准 {approved} 个，失败 {failed} 个")
+    else:
+        print(f"侧栏扩展: ✅ 已自动批准 {approved} 个待配对 OpenClaw Sidebar 请求（共 {len(paired_sb) + approved} 个已配对实例）")
+elif paired_sb:
+    print(f"侧栏扩展: ✅ 已配对（无待批准请求，已有 {len(paired_sb)} 个 OpenClaw Sidebar 实例，幂等跳过）")
 else:
-    print("侧栏扩展: 待连接（Chrome 加载 openclaw-sidebar → ⚙ 填 .env 令牌 → 再跑 ./run.sh --setup-sidebar）")
+    print("侧栏扩展: 待连接（Chrome/Edge 加载 openclaw-sidebar → ⚙ 填 .env 令牌 → 再跑 ./run.sh --setup-sidebar）")
 PYEOF
     fi
-
     if [ "$SSH_NEW" = "1" ] && [ -f .openclaw/ssh/id_ed25519.pub ]; then
       echo "🔑 已生成容器 SSH 公钥: ${ROOT_DIR}/.openclaw/ssh/id_ed25519.pub"
       echo "   如需控宿主机，请确认后执行：mkdir -p ~/.ssh && cat \"${ROOT_DIR}/.openclaw/ssh/id_ed25519.pub\" >> ~/.ssh/authorized_keys"

@@ -671,8 +671,15 @@ PYEOF
 python3 - <<'PYEOF'
 import json, subprocess
 
+SIDEBAR_EXT_ID = "dihoglbmnfbhcdkpeldbhdaidcoigjce"
+
 def run_cli(args):
     return subprocess.run(["node", "/app/openclaw.mjs"] + args, capture_output=True, text=True)
+
+def is_sidebar(item):
+    name = str(item.get("displayName") or "").lower()
+    origin = str(item.get("browserOrigin") or "").lower()
+    return ("sidebar" in name) or (SIDEBAR_EXT_ID in origin)
 
 p = run_cli(["devices", "list", "--json"])
 idx = p.stdout.find("{")
@@ -681,26 +688,35 @@ if p.returncode != 0 or idx == -1:
     raise SystemExit(0)
 
 d = json.loads(p.stdout[idx:])
-pending = d.get("pending", []) or []
-paired  = d.get("paired", []) or []
+pending_sb = [x for x in (d.get("pending", []) or []) if is_sidebar(x)]
+paired_sb  = [x for x in (d.get("paired", []) or []) if is_sidebar(x)]
 
-approved = 0
-for item in pending:
-    name = str(item.get("displayName") or "")
-    if "sidebar" in name.lower():
+# Pending-first: always approve ALL pending Sidebar requests even if another same-name instance is already paired
+if pending_sb:
+    approved = 0
+    failed = 0
+    for item in pending_sb:
         rid = item.get("requestId") or item.get("id")
-        if rid:
-            ap = run_cli(["devices", "approve", str(rid)])
-            if ap.returncode == 0:
-                approved += 1
-                print(f"[SIDEBAR] ✅ 已自动批准配对请求：{rid} ({name})")
-
-if approved > 0:
-    print(f"SIDEBAR_STATUS=✅ 已自动批准 {approved} 个 OpenClaw Sidebar 配对请求（请查看侧栏“网关已连接 · 实时同步”）")
-elif any("sidebar" in str(x.get("displayName") or "").lower() for x in paired):
-    print("SIDEBAR_STATUS=✅ 已配对（OpenClaw Sidebar 已在配对列表，幂等跳过）")
+        name = item.get("displayName") or item.get("browserOrigin") or "OpenClaw Sidebar"
+        if not rid:
+            failed += 1
+            continue
+        ap = run_cli(["devices", "approve", str(rid)])
+        if ap.returncode == 0:
+            approved += 1
+            print(f"[SIDEBAR] ✅ 已自动批准配对请求：{rid} ({name})")
+        else:
+            failed += 1
+            err = (ap.stderr or ap.stdout or "").strip()
+            print(f"[SIDEBAR] ⚠️ 批准配对请求失败：{rid} ({err})")
+    if failed > 0:
+        print(f"SIDEBAR_STATUS=⚠️ 待批准 Sidebar 请求 {len(pending_sb)} 个：已批准 {approved} 个，失败 {failed} 个")
+    else:
+        print(f"SIDEBAR_STATUS=✅ 已自动批准 {approved} 个待配对 OpenClaw Sidebar 请求（共 {len(paired_sb) + approved} 个已配对实例）")
+elif paired_sb:
+    print(f"SIDEBAR_STATUS=✅ 已配对（无待批准请求，已有 {len(paired_sb)} 个 OpenClaw Sidebar 实例，幂等跳过）")
 else:
-    print("SIDEBAR_STATUS=待连接（请在 Chrome 加载 openclaw-sidebar → ⚙ 填入 .env 令牌 → 再次执行 .\\run.bat --setup-sidebar）")
+    print(r"SIDEBAR_STATUS=待连接（请在 Chrome/Edge 加载 openclaw-sidebar → ⚙ 填入 .env 令牌 → 再次执行 .\run.bat --setup-sidebar）")
 PYEOF
 '@
         $sbLf = $setupSidebarScript.Replace("`r`n", "`n")
