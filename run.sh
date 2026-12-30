@@ -89,9 +89,20 @@ SSH_INIT_OUT=$(docker compose run -T --rm --no-deps jimi-agent-pro sh -c '
 ')
 [[ "$SSH_INIT_OUT" == *"SSH_CREATED"* ]] && SSH_NEW=1
 
-# 6. 统一初始化与 .env Key 真源同步（首次与已有配置均执行，支持 Gemini/DeepSeek/OpenRouter 三家 env 引用）
-echo "正在同步 .env 模型 Key（env 引用真源）与持久化日志配置..."
-SYNC_OUT=$(docker compose run -T --rm --no-deps jimi-agent-pro sh <<'SYNCEOF'
+# 6. 统一初始化与 .env Key 真源同步（运行中 Key 未变走无锁快路径；需同步时先平滑停容器释放 gateway.state.lock）
+CUR_STATUS=$(docker inspect --format "{{.State.Status}}" jimi-agent-pro 2>/dev/null || echo missing)
+CUR_FP=$(printf "OPENROUTER_API_KEY=%s\nDEEPSEEK_API_KEY=%s\nGEMINI_API_KEY=%s\n" "$(env_get OPENROUTER_API_KEY)" "$(env_get DEEPSEEK_API_KEY)" "$(env_get GEMINI_API_KEY)" | (sha256sum 2>/dev/null || shasum -a 256) | awk '{print $1}')
+OLD_FP=$(tr -d "\r\n " < .openclaw/.env-keys.sha256 2>/dev/null || true)
+if [ "$CUR_STATUS" = "running" ] && [ -s .openclaw/openclaw.json ] && [ "$FORCE_BUILD" = "0" ] && [ -z "$NEW_VER" ] && [ -n "$OLD_FP" ] && [ "$CUR_FP" = "$OLD_FP" ]; then
+  echo "网关运行中且 .env Key 指纹未变，跳过离线同步（零停机、无锁冲突）。"
+  KEY_SYNC_STATUS="未变（容器运行中，.env env 引用已生效，无锁冲突）"
+else
+  if [ "$CUR_STATUS" = "running" ]; then
+    echo "检测到配置/.env Key 变更，先平滑停止运行中的网关以释放 gateway.state.lock..."
+    docker compose stop jimi-agent-pro >/dev/null 2>&1 || true
+  fi
+  echo "正在同步 .env 模型 Key（env 引用真源）与持久化日志配置..."
+  SYNC_OUT=$(docker compose run -T --rm --no-deps jimi-agent-pro sh <<'SYNCEOF'
 set -e
 mkdir -p /var/log/openclaw
 chmod 700 /var/log/openclaw
@@ -133,14 +144,12 @@ def onboard_ref(choice):
 def get_models_status():
     p = run_cli(["models", "status", "--json"])
     if p.returncode != 0:
-        return {}
+        sys.stderr.write(p.stderr or p.stdout or "models status --json failed\n")
+        sys.exit(p.returncode)
     idx = p.stdout.find("{")
     if idx == -1:
         return {}
-    try:
-        return json.loads(p.stdout[idx:])
-    except Exception:
-        return {}
+    return json.loads(p.stdout[idx:])
 
 filled = [(prov, var, choice) for (prov, var, choice) in PROVIDERS if os.environ.get(var, "").strip()]
 # Compute secret-free SHA256 fingerprint of the 3 .env keys
@@ -197,8 +206,15 @@ else:
                 print(f"[KEY-SYNC] 移除旧明文档案 {pid}，恢复 .env 实时真源 (env:{var})...")
                 run_cli(["models", "auth", "logout", pid, "--yes"])
             changed_providers.append(prov)
-        # 2. Bind newly added key when primary was unset, or deepseek provider plugin/auth not yet active
-        elif not has_env_ref and eff_kind != "env" and (not orig_primary or prov == "deepseek"):
+        # 2. Bind newly added key when primary was unset, or deepseek provider plugin not yet enabled
+        ds_plugin_enabled = False
+        if prov == "deepseek":
+            try:
+                cfg_obj = json.load(open(CFG, "r", encoding="utf-8"))
+                ds_plugin_enabled = bool(cfg_obj.get("plugins", {}).get("entries", {}).get("deepseek", {}).get("enabled"))
+            except Exception:
+                ds_plugin_enabled = False
+        if not plaintext_ids and not has_env_ref and eff_kind != "env" and (not orig_primary or (prov == "deepseek" and not ds_plugin_enabled)):
             print(f"[KEY-SYNC] 检测到新增 {var}，以原生 env 引用模式绑定 {prov}...")
             onboard_ref(choice)
             changed_providers.append(prov)
@@ -253,9 +269,10 @@ PYEOF
 
 SYNCEOF
 )
-echo "$SYNC_OUT" | grep -v "^KEY_SYNC_STATUS=" || true
-KEY_SYNC_STATUS=$(echo "$SYNC_OUT" | grep "^KEY_SYNC_STATUS=" | tail -n 1 | cut -d= -f2- || echo "未知")
-[ -s .openclaw/openclaw.json ] || { echo "初始化失败：.openclaw/openclaw.json 未生成"; exit 1; }
+  echo "$SYNC_OUT" | grep -v "^KEY_SYNC_STATUS=" || true
+  KEY_SYNC_STATUS=$(echo "$SYNC_OUT" | grep "^KEY_SYNC_STATUS=" | tail -n 1 | cut -d= -f2- || echo "未知")
+  [ -s .openclaw/openclaw.json ] || { echo "初始化失败：.openclaw/openclaw.json 未生成"; exit 1; }
+fi
 
 docker compose up -d --no-build
 

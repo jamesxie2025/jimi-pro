@@ -40,3 +40,8 @@
 ### Round 6 Default DeepSeek Model (2026-12-30 r7)
 - **Fresh DeepSeek default model → `deepseek/deepseek-flash`**: After fresh native `onboard` with `DEEPSEEK_API_KEY`, `run.ps1` and `run.sh` call native `openclaw models set deepseek/deepseek-flash` (vision-capable, ~3–4x lower cost) while keeping `deepseek/deepseek-v4-pro` selectable; existing customer primary model settings are never overwritten.
 - **Updated docs & regression guard**: Documented Flash default + Pro switching in `INSTALL.md`, added default-model assertion to `REGRESSION-CHECKLIST.md` and `scripts/regression-check.sh`.
+
+### Round 7 Running-Gateway Lock Closure (2026-12-30 r8)
+- **Eliminated `gateway.state.lock` contention**: Added host-side SHA256 key-fingerprint fast-path (skips one-shot sync container when Gateway is already running and `.env` keys are unchanged, keeping `--setup-sidebar` / `--setup-ssh` / unchanged reruns zero-downtime and lock-free) and automatic `docker compose stop jimi-agent-pro` before `syncKeysScript` whenever `.env` keys actually change.
+- **Hardened `syncKeysScript`**: Never silently treats a failed `models status --json` as empty; checks `openclaw.json` `plugins.entries.deepseek.enabled` to prevent false re-onboard.
+- **Updated regression checklist & static gate**: Added running-gateway key-swap, running `--setup-sidebar`/`--setup-ssh`, and unchanged-rerun no-lock assertions.

@@ -132,6 +132,12 @@ for fname, txt in [("run.ps1", ps1_txt), ("run.sh", sh_txt), ("INSTALL.md", inst
     if "deepseek/deepseek-flash" not in txt:
         fail(f"{fname} missing r7 fresh DeepSeek default model (deepseek/deepseek-flash)")
 
+# Verify r8 running-gateway lock-free sync guards (fast-path + stop-before-sync)
+if "Get-EnvKeysFingerprint" not in ps1_txt or "compose stop jimi-agent-pro" not in ps1_txt:
+    fail("run.ps1 missing r8 host fingerprint fast-path or stop-before-sync lock guard")
+if "docker compose stop jimi-agent-pro" not in sh_txt or ".env-keys.sha256" not in sh_txt:
+    fail("run.sh missing r8 host fingerprint fast-path or stop-before-sync lock guard")
+
 # Verify --setup-ssh runs before passive probe and logs EXISTS idempotency
 pos_setup = ps1_txt.find("if ($SetupSsh)")
 pos_probe = ps1_txt.find("elseif ($sshProbe")

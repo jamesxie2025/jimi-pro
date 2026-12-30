@@ -128,6 +128,22 @@ function Get-EnvValue([string]$Name) {
     return ""
 }
 
+
+function Get-EnvKeysFingerprint {
+    $orKey = Get-EnvValue "OPENROUTER_API_KEY"
+    $dsKey = Get-EnvValue "DEEPSEEK_API_KEY"
+    $gmKey = Get-EnvValue "GEMINI_API_KEY"
+    $payload = "OPENROUTER_API_KEY=$orKey`nDEEPSEEK_API_KEY=$dsKey`nGEMINI_API_KEY=$gmKey`n"
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $sha.ComputeHash($bytes)
+        return (-join ($hash | ForEach-Object { $_.ToString("x2") }))
+    } finally {
+        $sha.Dispose()
+    }
+}
+
 function Write-EnvUtf8NoBom([string[]]$Lines) {
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
     $path = Join-Path $PSScriptRoot ".env"
@@ -389,8 +405,25 @@ fi
         Write-Host "⚠️ 容器 SSH 密钥卷初始化出现警告（exit=$($sshInit.ExitCode)）：$($sshInit.Output)"
     }
 
-    # --- 统一初始化与 .env Key 真源同步（首次与已有配置均执行，支持 Gemini/DeepSeek/OpenRouter 三家 env 引用）---
-    Write-Host "正在同步 .env 模型 Key（env 引用真源）与持久化日志配置..."
+    # --- 统一初始化与 .env Key 真源同步（运行中 Key 未变走无锁快路径；需同步时先平滑停容器释放 gateway.state.lock）---
+    $cfg = ".openclaw\openclaw.json"
+    $fpFile = ".openclaw\.env-keys.sha256"
+    $curContainerStatus = (Invoke-ProcessCapture -FileName "docker" -Arguments "inspect --format `"{{.State.Status}}`" jimi-agent-pro").StdOut.Trim()
+    $curKeyFp = Get-EnvKeysFingerprint
+    $oldKeyFp = ""
+    if (Test-Path $fpFile) { $oldKeyFp = (Get-Content $fpFile -Encoding UTF8 -Raw).Trim() }
+    $needSync = $true
+    if ($curContainerStatus -eq "running" -and (Test-Path $cfg) -and (Get-Item $cfg).Length -gt 0 -and -not $ForceBuild -and -not $NewVer -and $oldKeyFp -and ($curKeyFp -eq $oldKeyFp)) {
+        $needSync = $false
+        $KeySyncSummary = "未变（容器运行中，.env env 引用已生效，无锁冲突）"
+        Write-Host "网关运行中且 .env Key 指纹未变，跳过离线同步（零停机、无锁冲突）。"
+    }
+    if ($needSync) {
+        if ($curContainerStatus -eq "running") {
+            Write-Host "检测到配置/.env Key 变更，先平滑停止运行中的网关以释放 gateway.state.lock..."
+            Invoke-ProcessCapture -FileName "docker" -Arguments "compose stop jimi-agent-pro" | Out-Null
+        }
+        Write-Host "正在同步 .env 模型 Key（env 引用真源）与持久化日志配置..."
     $syncKeysScript = @'
 set -e
 mkdir -p /var/log/openclaw
@@ -433,14 +466,12 @@ def onboard_ref(choice):
 def get_models_status():
     p = run_cli(["models", "status", "--json"])
     if p.returncode != 0:
-        return {}
+        sys.stderr.write(p.stderr or p.stdout or "models status --json failed\n")
+        sys.exit(p.returncode)
     idx = p.stdout.find("{")
     if idx == -1:
         return {}
-    try:
-        return json.loads(p.stdout[idx:])
-    except Exception:
-        return {}
+    return json.loads(p.stdout[idx:])
 
 filled = [(prov, var, choice) for (prov, var, choice) in PROVIDERS if os.environ.get(var, "").strip()]
 # Compute secret-free SHA256 fingerprint of the 3 .env keys
@@ -497,8 +528,15 @@ else:
                 print(f"[KEY-SYNC] 移除旧明文档案 {pid}，恢复 .env 实时真源 (env:{var})...")
                 run_cli(["models", "auth", "logout", pid, "--yes"])
             changed_providers.append(prov)
-        # 2. Bind newly added key when primary was unset, or deepseek provider plugin/auth not yet active
-        elif not has_env_ref and eff_kind != "env" and (not orig_primary or prov == "deepseek"):
+        # 2. Bind newly added key when primary was unset, or deepseek provider plugin not yet enabled
+        ds_plugin_enabled = False
+        if prov == "deepseek":
+            try:
+                cfg_obj = json.load(open(CFG, "r", encoding="utf-8"))
+                ds_plugin_enabled = bool(cfg_obj.get("plugins", {}).get("entries", {}).get("deepseek", {}).get("enabled"))
+            except Exception:
+                ds_plugin_enabled = False
+        if not plaintext_ids and not has_env_ref and eff_kind != "env" and (not orig_primary or (prov == "deepseek" and not ds_plugin_enabled)):
             print(f"[KEY-SYNC] 检测到新增 {var}，以原生 env 引用模式绑定 {prov}...")
             onboard_ref(choice)
             changed_providers.append(prov)
@@ -552,17 +590,17 @@ else:
 PYEOF
 
 '@
-    $syncRes = Invoke-ContainerScript -Script $syncKeysScript -EchoStdOut
-    $cfg = ".openclaw\openclaw.json"
-    if ($syncRes.ExitCode -ne 0 -or -not (Test-Path $cfg) -or (Get-Item $cfg).Length -eq 0) {
-        Write-Host "❌ 配置初始化/Key 同步失败（exit=$($syncRes.ExitCode)）："
-        if ($syncRes.StdErr) { Write-Host $syncRes.StdErr.Trim() }
-        Write-Host "请查看上方输出或 $LogPath"
-        $ExitCode = 1
-        return
+        $syncRes = Invoke-ContainerScript -Script $syncKeysScript -EchoStdOut
+        if ($syncRes.ExitCode -ne 0 -or -not (Test-Path $cfg) -or (Get-Item $cfg).Length -eq 0) {
+            Write-Host "❌ 配置初始化/Key 同步失败（exit=$($syncRes.ExitCode)）："
+            if ($syncRes.StdErr) { Write-Host $syncRes.StdErr.Trim() }
+            Write-Host "请查看上方输出或 $LogPath"
+            $ExitCode = 1
+            return
+        }
+        $syncLine = ($syncRes.StdOut -split "`n" | Where-Object { $_ -match "^KEY_SYNC_STATUS=" } | Select-Object -Last 1)
+        if ($syncLine) { $KeySyncSummary = ($syncLine -replace "^KEY_SYNC_STATUS=", "").Trim() }
     }
-    $syncLine = ($syncRes.StdOut -split "`n" | Where-Object { $_ -match "^KEY_SYNC_STATUS=" } | Select-Object -Last 1)
-    if ($syncLine) { $KeySyncSummary = ($syncLine -replace "^KEY_SYNC_STATUS=", "").Trim() }
 
     $upRc = Invoke-DockerStream -DockerArgs @("compose", "up", "-d", "--no-build")
     if ($upRc -ne 0) {
