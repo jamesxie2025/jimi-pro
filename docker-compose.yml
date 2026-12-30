@@ -1,10 +1,12 @@
 # ==============================================================================
 # 吉米·智驱 v1 (jimi-pro) — 跨平台满血版（macOS / Linux / Windows 同构）
 # 版本号唯一来源：.env 的 IMAGE_TAG。
-#   • 客户默认：.env 填阿里云 ACR 的 IMAGE_REPO，./run.sh 直接 pull + up
-#   • 本地构建：./run.sh --build（build 节仅本地编译时生效，pull 后 up 不触发编译）
-#   • 首次空目录启动：run.sh / run.ps1 在 up 之前调用原生 `setup --baseline`
+#   • 客户默认：.env 填阿里云 ACR 的 IMAGE_REPO，./run.sh 或 run.bat 直接 pull + up
+#   • 本地构建：./run.sh --build / .\run.bat --build
+#   • 首次空目录启动：run.sh / run.ps1 在 up 之前调用原生 onboard / setup --baseline
 #     生成 .openclaw/openclaw.json，避免 Windows / 新机器因缺配置循环重启。
+#   • 日志与 SSH 密钥使用 Docker 命名卷（jimi-logs / jimi-ssh），在 Windows 下具备
+#     原生 POSIX 权限（0700/0600 与安全父目录），重启不丢日志、SSH 私钥不被拒。
 # ==============================================================================
 services:
   jimi-agent-pro:
@@ -38,7 +40,8 @@ services:
       - HOST_HOME=${HOST_HOME:-${HOME:-/root}}
       - HOST_PWD=${HOST_PWD:-}
     ports:
-      - "127.0.0.1:18789:18789"
+      # 默认仅本机 127.0.0.1 访问；如需局域网访问，在 .env 中设置 OPENCLAW_GATEWAY_HOST_BIND=0.0.0.0
+      - "${OPENCLAW_GATEWAY_HOST_BIND:-127.0.0.1}:18789:18789"
     volumes:
       # 持久化配置、记忆、技能、工作区（不要删除）
       - ./.openclaw:/root/.openclaw
@@ -46,8 +49,10 @@ services:
       - ./.openclaw/agy/gemini:/root/.gemini
       - ./.openclaw/agy/config:/root/.config/antigravity
       - ./.openclaw/agy/local:/root/.local/share/antigravity
-      # 容器内 SSH 密钥跨重建保留（不自动写宿主机 authorized_keys）
-      - ./.openclaw/ssh:/root/.ssh
+      # 容器内 SSH 密钥命名卷（原生 POSIX 0700/0600，跨重建保留，Windows 不报 0777 私钥错误）
+      - jimi-ssh:/root/.ssh
+      # 持久化日志命名卷（原生 POSIX 安全父目录 /var/log/openclaw，跨重启保留）
+      - jimi-logs:/var/log/openclaw
       # 宿主机主目录（Windows 可在 .env 中显式设置 HOST_HOME=C:/Users/<用户名>）
       - ${HOST_HOME:-${HOME:-/root}}:/host
       # Docker Socket
@@ -67,3 +72,7 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+volumes:
+  jimi-ssh:
+  jimi-logs:
