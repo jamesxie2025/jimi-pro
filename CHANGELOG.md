@@ -54,3 +54,9 @@
 - **Auto-enabled `gateway.http.endpoints.chatCompletions.enabled=true`**: `run.ps1` and `run.sh` idempotently enable `chatCompletions` on both fresh and existing configs (preserving all other settings), fixing HTTP 404 on Sidebar send; host fast-path checks `chatCompletions` presence for seamless r9→r10 upgrades.
 - **Fixed Sidebar error-bubble wipe (`openclaw-sidebar` v6.1.3)**: `panel.js` preserves `lastSendError` across `syncHistory()` until next send or session switch, and displays an explicit missing-token hint when `OPENCLAW_GATEWAY_TOKEN` is unset.
 - **Updated docs & regression guard**: Highlighted mandatory ⚙ gateway-token step + `chatCompletions` auto-enablement in `INSTALL.md`; added `node --check panel.js` and fresh+existing `chatCompletions` assertions to `scripts/regression-check.sh` and `REGRESSION-CHECKLIST.md`.
+
+### Round 10 Clean Sidebar Messages & System-Side Browser Protocol (2026-12-31 r11)
+- **Removed browser protocol injection from Sidebar messages (`openclaw-sidebar` v6.1.4)**: `background.js` `buildUserContent()` now sends only user text (plus at most one short `[当前标签页：...]` line when `操控浏览器` is checked), eliminating chat history pollution in Sidebar and OpenClaw App.
+- **Checkbox defaults unchecked & persisted**: `panel/index.html` defaults `browserTaskCheck` to unchecked; `panel/panel.js` persists the user's choice in `chrome.storage.local` (`ocwsBrowserTask`).
+- **Moved browser protocol to workspace `AGENTS.md`**: `run.ps1` and `run.sh` idempotently seed the browser control protocol (`BEGIN_OPENCLAW_BROWSER_PROTOCOL`) into `/root/.openclaw/workspace/AGENTS.md` (with host fast-path guard for r10→r11 upgrades, never duplicating on rerun).
+- **Updated regression guard**: `scripts/regression-check.sh` verifies `node --check` on both `background.js` & `panel.js`, greps that no protocol keywords exist in Sidebar message-building code, verifies unchecked checkbox default & persistence, and checks `AGENTS.md` seeding.

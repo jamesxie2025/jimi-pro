@@ -187,16 +187,38 @@ for fname, txt in [("run.ps1", ps1_txt), ("run.sh", sh_txt), ("INSTALL.md", inst
     if "chatCompletions" not in txt:
         fail(f"{fname} missing r10 gateway.http.endpoints.chatCompletions enablement")
 panel_js_path = os.path.join(root, "openclaw-sidebar", "panel", "panel.js")
+bg_js_path = os.path.join(root, "openclaw-sidebar", "background.js")
+panel_html_path = os.path.join(root, "openclaw-sidebar", "panel", "index.html")
 if os.path.exists(panel_js_path):
     pj_txt = open(panel_js_path, "r", encoding="utf-8").read()
     if "lastSendError" not in pj_txt:
         fail("openclaw-sidebar/panel/panel.js missing r10 lastSendError persistence guard")
+    if "ocwsBrowserTask" not in pj_txt:
+        fail("openclaw-sidebar/panel/panel.js missing r11 browserTask checkbox persistence")
     p_js = subprocess.run(["node", "--check", panel_js_path], capture_output=True, text=True)
     if p_js.returncode != 0:
         fail(f"panel.js syntax check failed: {p_js.stderr}")
+if os.path.exists(bg_js_path):
+    bg_txt = open(bg_js_path, "r", encoding="utf-8").read()
+    p_bg = subprocess.run(["node", "--check", bg_js_path], capture_output=True, text=True)
+    if p_bg.returncode != 0:
+        fail(f"background.js syntax check failed: {p_bg.stderr}")
+    # r11: browser protocol MUST NOT exist in sidebar message-building code (background.js / panel.js)
+    forbidden_proto = ["感知协议", "slowly=true", "动作节奏", "多轮沟通", "收尾标准", "/think:low", "[浏览器任务]"]
+    for sf_name, sf_txt in [("background.js", bg_txt), ("panel.js", pj_txt)]:
+        for kw in forbidden_proto:
+            if kw in sf_txt:
+                fail(f"r11 violation: browser protocol keyword '{kw}' found in openclaw-sidebar/{sf_name}")
+if os.path.exists(panel_html_path):
+    ph_txt = open(panel_html_path, "r", encoding="utf-8").read()
+    if re.search(r'<input[^>]*id="browserTaskCheck"[^>]*\bchecked\b', ph_txt):
+        fail("r11 violation: browserTaskCheck in panel/index.html must default to unchecked")
 if os.path.exists(mf_path):
-    if mf.get("version") != "6.1.3":
-        fail(f"openclaw-sidebar/manifest.json version expected 6.1.3, got {mf.get('version')}")
+    if mf.get("version") != "6.1.4":
+        fail(f"openclaw-sidebar/manifest.json version expected 6.1.4, got {mf.get('version')}")
+for fname, txt in [("run.ps1", ps1_txt), ("run.sh", sh_txt)]:
+    if "BEGIN_OPENCLAW_BROWSER_PROTOCOL" not in txt or "workspace/AGENTS.md" not in txt:
+        fail(f"{fname} missing r11 idempotent workspace/AGENTS.md browser protocol seed")
 
 # Verify --setup-ssh runs before passive probe and logs EXISTS idempotency
 pos_setup = ps1_txt.find("if ($SetupSsh)")

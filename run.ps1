@@ -414,7 +414,9 @@ fi
     if (Test-Path $fpFile) { $oldKeyFp = (Get-Content $fpFile -Encoding UTF8 -Raw).Trim() }
     $needSync = $true
     $cfgHasChatComp = (Test-Path $cfg) -and ((Get-Content $cfg -Encoding UTF8 -Raw) -match '"chatCompletions"')
-    if ($curContainerStatus -eq "running" -and $cfgHasChatComp -and (Get-Item $cfg).Length -gt 0 -and -not $ForceBuild -and -not $NewVer -and $oldKeyFp -and ($curKeyFp -eq $oldKeyFp)) {
+    $agentsMdHost = ".openclaw\workspace\AGENTS.md"
+    $agentsHasProto = (Test-Path $agentsMdHost) -and ((Get-Content $agentsMdHost -Encoding UTF8 -Raw) -match 'BEGIN_OPENCLAW_BROWSER_PROTOCOL')
+    if ($curContainerStatus -eq "running" -and $cfgHasChatComp -and $agentsHasProto -and (Get-Item $cfg).Length -gt 0 -and -not $ForceBuild -and -not $NewVer -and $oldKeyFp -and ($curKeyFp -eq $oldKeyFp)) {
         $needSync = $false
         $KeySyncSummary = "未变（容器运行中，.env env 引用已生效，无锁冲突）"
         Write-Host "网关运行中且 .env Key 指纹未变，跳过离线同步（零停机、无锁冲突）。"
@@ -585,6 +587,37 @@ try:
         print("[SIDEBAR] 已自动启用 chatCompletions 接口（gateway.http.endpoints.chatCompletions.enabled=true）")
 except Exception as ex:
     print(f"[SIDEBAR] chatCompletions 启用跳过（非致命）：{ex}")
+
+# Seed browser control protocol into workspace AGENTS.md (idempotent, never duplicates on rerun)
+AGENTS_MD = "/root/.openclaw/workspace/AGENTS.md"
+PROTO_BEGIN = "<!-- BEGIN_OPENCLAW_BROWSER_PROTOCOL -->"
+BROWSER_PROTO = """<!-- BEGIN_OPENCLAW_BROWSER_PROTOCOL -->
+## 🌐 浏览器操控协议（OpenClaw Sidebar / 官方 Browser 扩展）
+
+当收到网页/浏览器操作任务（或消息含 `[当前标签页：...]` 上下文）时，按以下规则执行（规则常驻系统侧，不在聊天记录中重复粘贴）：
+
+1. **工具路由**：使用 `browser` 工具 `profile="chrome"` 经官方 OpenClaw Browser 扩展操作已共享标签页（不用容器托管浏览器，不凭记忆答页面）；无可用共享标签页时直说官方扩展未连通。`computer` 工具仅在 `browser` 的 `snapshot` + `screenshot` 都拿不到目标时兜底使用，且只限 Chrome 窗口，不操作其他 App。
+2. **感知协议（混合打法，严格按顺序）**：第一步必须 `snapshot` 读取页面结构，禁止先 `screenshot`。`snapshot` 有目标元素引用就用引用动作；仅当 `snapshot` 缺内容（iframe 聊天窗、canvas、布局/图片验证码等视觉信息）时才 `screenshot` 看图，截图后能用引用动作仍优先用引用，坐标点击是最后手段。
+3. **动作节奏**：一步一验证，每步只做一个动作，动作后重新 `snapshot` 确认页面到达预期状态；元素引用失效立即重新 `snapshot`，不凭旧引用硬点；页面加载等目标元素出现或网络空闲，不靠固定等待猜测。
+4. **输入方式**：输入文字使用 `type` 并设置 `slowly=true` 逐字输入（尤其客服聊天框、搜索框、表单），避免整段灌入触发风控或丢字；长文分段输入（每段 ≤30 字，段间 wait 400ms）；输入后先 `snapshot` 核对文本无误再发送或提交。
+5. **多轮沟通与收尾标准**：用户要求与客服/对方沟通询问时，在同一回合内自主多轮推进（发送后 wait + `snapshot` 轮询等待回复，每 15–30 秒查一次，最长 5 分钟），直到拿到具体事实或对方明确拒绝再汇报；未经用户明确要求发送的聊天消息先拟好停下确认。登录、验证码、付款、注册、承诺或提供个人信息等敏感环节必须停下汇报；做完用中文简要汇报结论与依据，没核实到的不编。
+<!-- END_OPENCLAW_BROWSER_PROTOCOL -->
+"""
+try:
+    os.makedirs(os.path.dirname(AGENTS_MD), exist_ok=True)
+    cur_md = open(AGENTS_MD, "r", encoding="utf-8").read() if os.path.exists(AGENTS_MD) else ""
+    if PROTO_BEGIN not in cur_md:
+        if cur_md and not cur_md.endswith("\n"):
+            sep = "\n\n"
+        elif cur_md and not cur_md.endswith("\n\n"):
+            sep = "\n"
+        else:
+            sep = ""
+        with open(AGENTS_MD, "w", encoding="utf-8") as f:
+            f.write(cur_md + sep + BROWSER_PROTO)
+        print("[SIDEBAR] 已将浏览器操控协议写入 /root/.openclaw/workspace/AGENTS.md（幂等，不污染聊天记录）")
+except Exception as ex:
+    print(f"[SIDEBAR] workspace/AGENTS.md 写入跳过（非致命）：{ex}")
 
 with open(FP_FILE, "w", encoding="utf-8") as f:
     f.write(cur_fp + "\n")
