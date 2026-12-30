@@ -36,3 +36,7 @@
 - **Auto-configured `gateway.controlUi.allowedOrigins`**: `run.ps1` and `run.sh` automatically merge `chrome-extension://dihoglbmnfbhcdkpeldbhdaidcoigjce` (preserving existing origins) into `gateway.controlUi.allowedOrigins` with zero manual config edits.
 - **One-command Sidebar pairing approval (`--setup-sidebar`)**: Added `.\run.bat --setup-sidebar` / `./run.sh --setup-sidebar` to auto-approve pending `OpenClaw Sidebar` device pairing requests (idempotent on rerun).
 - **Updated docs & regression guard**: Documented full 4-step Sidebar setup, loopback-only scope (`127.0.0.1:18789`), and official OpenClaw Browser extension boundary in `INSTALL.md`; added Scenario #10 to `REGRESSION-CHECKLIST.md` and automated manifest-key/ID checks to `scripts/regression-check.sh`.
+
+### Round 6 Default DeepSeek Model (2026-12-30 r7)
+- **Fresh DeepSeek default model → `deepseek/deepseek-flash`**: After fresh native `onboard` with `DEEPSEEK_API_KEY`, `run.ps1` and `run.sh` call native `openclaw models set deepseek/deepseek-flash` (vision-capable, ~3–4x lower cost) while keeping `deepseek/deepseek-v4-pro` selectable; existing customer primary model settings are never overwritten.
+- **Updated docs & regression guard**: Documented Flash default + Pro switching in `INSTALL.md`, added default-model assertion to `REGRESSION-CHECKLIST.md` and `scripts/regression-check.sh`.

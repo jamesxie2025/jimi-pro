@@ -128,6 +128,10 @@ for req in [expected_id, "allowedOrigins", "OPENCLAW_GATEWAY_TOKEN", "127.0.0.1:
     if req not in install_txt:
         fail(f"INSTALL.md missing Sidebar requirement: {req}")
 
+for fname, txt in [("run.ps1", ps1_txt), ("run.sh", sh_txt), ("INSTALL.md", install_txt)]:
+    if "deepseek/deepseek-flash" not in txt:
+        fail(f"{fname} missing r7 fresh DeepSeek default model (deepseek/deepseek-flash)")
+
 # Verify --setup-ssh runs before passive probe and logs EXISTS idempotency
 pos_setup = ps1_txt.find("if ($SetupSsh)")
 pos_probe = ps1_txt.find("elseif ($sshProbe")

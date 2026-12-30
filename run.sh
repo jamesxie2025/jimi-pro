@@ -164,6 +164,10 @@ if fresh:
             print(f"[INIT] 检测到 {var}，以原生 env 引用模式绑定 {prov}...")
             onboard_ref(choice)
             changed_providers.append(prov)
+        # Fresh DeepSeek default model -> deepseek/deepseek-flash (vision-capable, ~3-4x lower cost; Pro kept optional)
+        if get_cfg("agents.defaults.model.primary") == "deepseek/deepseek-v4-pro":
+            run_cli(["models", "set", "deepseek/deepseek-flash"])
+            print("[INIT] 默认模型已设为 deepseek/deepseek-flash（deepseek/deepseek-v4-pro 保留可选）")
     else:
         print("[INIT] 未在 .env 检测到模型 Key，调用原生 setup --baseline 生成基线配置...")
         p = run_cli(["setup", "--baseline"])
@@ -199,11 +203,16 @@ else:
             onboard_ref(choice)
             changed_providers.append(prov)
 
-    # Preserve user's existing primary model if it was already configured before syncing
+    # Preserve user's existing primary model if it was already configured before syncing;
+    # only when orig_primary was unset (first-time key fill after baseline) default DeepSeek to deepseek/deepseek-flash
     if orig_primary and changed_providers:
         new_primary = get_cfg("agents.defaults.model.primary")
         if new_primary != orig_primary:
             run_cli(["config", "set", "agents.defaults.model.primary", orig_primary])
+    elif not orig_primary and changed_providers:
+        if get_cfg("agents.defaults.model.primary") == "deepseek/deepseek-v4-pro":
+            run_cli(["models", "set", "deepseek/deepseek-flash"])
+            print("[KEY-SYNC] 默认模型已设为 deepseek/deepseek-flash（deepseek/deepseek-v4-pro 保留可选）")
 
 # Ensure Sidebar extension origin is allowed in gateway.controlUi.allowedOrigins (idempotent, preserves existing origins)
 REQUIRED_ORIGINS = [

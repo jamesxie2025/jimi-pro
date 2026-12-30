@@ -36,7 +36,7 @@ bash scripts/regression-check.sh --live
 | # | 场景 | 操作 | 必过标准 |
 |---|---|---|---|
 | 1 | **全新空目录安装** | 删除旧目录与卷，官网下载 `jimi-pro.zip` 核对 SHA256，解压后双击 `run.bat` | 中文无乱码无重影；生成 `.env` + 随机令牌；`install.log` 无 `NativeCommandError` / `TerminatingError` |
-| 2 | **填 Key 首次启动** | `.env` 填 `DEEPSEEK_API_KEY` 或 `GEMINI_API_KEY`，再双击 `run.bat` | 拉取目标镜像；自动以 `--secret-input-mode ref` 绑定 `ref(env:<VAR>)`；网关 `http://localhost:18789` 就绪；`install.log` 干净无报错 |
+| 2 | **填 Key 首次启动（含默认模型断言）** | `.env` 填 `DEEPSEEK_API_KEY` 或 `GEMINI_API_KEY`，再双击 `run.bat` | 拉取目标镜像；自动以 `--secret-input-mode ref` 绑定 `ref(env:<VAR>)`；**仅填 `DEEPSEEK_API_KEY` 全新安装时默认模型断言为 `deepseek/deepseek-flash`（且 `deepseek/deepseek-v4-pro` 保留可选）；已有客户原默认模型不被覆盖**；网关 `http://localhost:18789` 就绪；`install.log` 干净无报错 |
 | 3 | **换 Key 回归闭环（必测）** | 先用占位 Key（如 `sk-test-111`）完成 onboard，再改 `.env` 为另一占位 Key（如 `sk-test-999`）并双击 `run.bat`；另由 jimi 实测改真 Key 后对话 | 摘要显式报 `Key 同步: 已更新`（不泄露值）；`openclaw models status --json` 显示 `ref(env:...)` 且掩码已变为新 Key 尾号；真 Key 在 Control UI 直接对话成功，无需去 UI 重填 |
 | 4 | **重启日志持久化** | 执行 `docker compose restart`，检查 `/var/log/openclaw/openclaw.log` | 日志字节数跨重启保留并增长；`docker compose logs` 零 `log directory unavailable` / `records dropped` / 私有 IP 报错 |
 | 5 | **已有 `openclaw.json` 分支** | 保留 `.openclaw/openclaw.json` 直接再双击 `run.bat` | 不覆盖用户原有配置；若曾为旧明文档案自动迁移为 `ref(env:...)`；Key 未变时摘要报 `未变`；正常就绪 |

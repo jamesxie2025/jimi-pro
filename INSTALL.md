@@ -53,8 +53,7 @@ API Key。
 `run.bat`）。这次会自动完成：
 
 1. 拉取双架构云端镜像（首次需要几分钟，窗口显示进度）；
-2. 自动根据 `.env` 中填入的 Key 调用 OpenClaw 原生 `onboard` 完成默认模型
-   绑定（若暂未填 Key，则会生成基线配置并在末尾提示补配步骤）；
+2. 自动根据 `.env` 中填入的 Key 调用 OpenClaw 原生 `onboard`（`--secret-input-mode ref`）完成默认模型绑定（使用 `DEEPSEEK_API_KEY` 全新安装时默认模型为 `deepseek/deepseek-flash`，支持视觉且成本约便宜 3–4 倍，以实际账单为准；同时保留 `deepseek/deepseek-v4-pro` 可随时在 Control UI 或通过 `docker compose exec jimi-agent-pro openclaw models set deepseek/deepseek-v4-pro` 切换；已有客户配置不会被强改）；若暂未填 Key，则会生成基线配置，填好 Key 后再跑一次即可自动绑定；
 3. 自动配置持久化日志（`/var/log/openclaw/openclaw.log`，重启不丢失）与
    本地内置模型目录（避免代理 Fake-IP 导致远端目录被拦截）；
 4. 启动网关并在末尾打印访问地址、模型状态、SSH 状态与 `install.log` 路径。
