@@ -109,7 +109,22 @@ API Key。
   4. **批准设备配对**：首次连接侧栏会发起一次设备配对请求，运行以下命令即可自动批准并验证实时同步（也可在 Control UI → Devices 页手动点击批准）：
      - Windows：`.\run.bat --setup-sidebar`
      - Mac / Linux：`./run.sh --setup-sidebar`
-     看到侧边栏顶部显示「网关已连接 · 实时同步」即完成闭环。
+     看到侧边栏顶部显示「网关已连接 · 实时同步」即完成闭环（侧栏遵循最小权限原则，仅授予 `operator.read`/`operator.write`，无需 `operator.admin`）。
+
+### 5. 官方浏览器插件配对（让智能体操控本机 Chrome / Edge 网页）
+- **Docker 模式默认走官方扩展中继（`browser.defaultProfile = "chrome"`）**：精简镜像内置不打包无头 Chromium，`run.bat` / `run.sh` 已自动幂等写入 `browser.enabled=true`、`browser.defaultProfile="chrome"`、`browser.ssrfPolicy.allowRfc2544BenchmarkRange=true`（兼容 Clash/Stash Fake-IP 代理不误拦外网）与 `browser.extensionRelay.allowLegacyAuth=false`，通过网关已映射的 `18789` 端口直连，无需额外开端口。
+- **三步配对官方 OpenClaw Browser 插件**：
+  1. 在 Chrome / Edge 商店安装官方 **OpenClaw Browser** 插件。
+  2. 在包目录终端生成一次性配对串（直连本机 `ws://127.0.0.1:18789`，切勿把配对串发到聊天里）：
+     ```bash
+     docker compose exec jimi-agent-pro openclaw browser extension pair --local-gateway
+     ```
+  3. 将终端输出的配对串粘贴到官方 **OpenClaw Browser** 插件设置中完成连接，并在目标网页标签页点插件图标共享标签页。
+- **浏览器健康检查（务必在容器内执行）**：
+  ```bash
+  docker compose exec jimi-agent-pro openclaw browser doctor
+  ```
+  > 注意：在 Windows 宿主机直接跑本机安装的 `openclaw browser doctor` 会探测 Docker Desktop 转发进程并误报 `local listener owner could not be verified`；务必通过上方 `docker compose exec jimi-agent-pro ...` 在容器内执行。配对并共享标签页后，`browser doctor` 全项通过（无 `FAIL`），侧栏勾选「操控浏览器」即可正常导航 `example.com` / YouTube。
 
 ## 日常操作
 

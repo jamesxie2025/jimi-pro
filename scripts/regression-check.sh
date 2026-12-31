@@ -260,6 +260,15 @@ if (withTab !== "[当前标签页：「页」 https://example.com]\n点一下") 
 for fname, txt in [("run.ps1", ps1_txt), ("run.sh", sh_txt)]:
     if "BEGIN_OPENCLAW_BROWSER_PROTOCOL" not in txt or "workspace/AGENTS.md" not in txt:
         fail(f"{fname} missing r11 idempotent workspace/AGENTS.md browser protocol seed")
+    for req_b in ["browser.defaultProfile", "allowRfc2544BenchmarkRange", "extensionRelay.allowLegacyAuth"]:
+        if req_b not in txt:
+            fail(f"{fname} missing r13 Docker browser default seed: {req_b}")
+for req_doc in ["browser extension pair --local-gateway", "browser.defaultProfile", "docker compose exec jimi-agent-pro openclaw browser doctor"]:
+    if req_doc not in install_txt:
+        fail(f"INSTALL.md missing r13 browser closure doc: {req_doc}")
+if os.path.exists(bg_js_path):
+    if "operator.admin" in bg_txt:
+        fail("r13 least-privilege violation: openclaw-sidebar/background.js must not request operator.admin")
 
 # Verify --setup-ssh runs before passive probe and logs EXISTS idempotency
 pos_setup = ps1_txt.find("if ($SetupSsh)")

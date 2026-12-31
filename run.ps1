@@ -414,9 +414,10 @@ fi
     if (Test-Path $fpFile) { $oldKeyFp = (Get-Content $fpFile -Encoding UTF8 -Raw).Trim() }
     $needSync = $true
     $cfgHasChatComp = (Test-Path $cfg) -and ((Get-Content $cfg -Encoding UTF8 -Raw) -match '"chatCompletions"')
+    $cfgHasBrowser = (Test-Path $cfg) -and ((Get-Content $cfg -Encoding UTF8 -Raw) -match '"defaultProfile"')
     $agentsMdHost = ".openclaw\workspace\AGENTS.md"
     $agentsHasProto = (Test-Path $agentsMdHost) -and ((Get-Content $agentsMdHost -Encoding UTF8 -Raw) -match 'BEGIN_OPENCLAW_BROWSER_PROTOCOL')
-    if ($curContainerStatus -eq "running" -and $cfgHasChatComp -and $agentsHasProto -and (Get-Item $cfg).Length -gt 0 -and -not $ForceBuild -and -not $NewVer -and $oldKeyFp -and ($curKeyFp -eq $oldKeyFp)) {
+    if ($curContainerStatus -eq "running" -and $cfgHasChatComp -and $cfgHasBrowser -and $agentsHasProto -and (Get-Item $cfg).Length -gt 0 -and -not $ForceBuild -and -not $NewVer -and $oldKeyFp -and ($curKeyFp -eq $oldKeyFp)) {
         $needSync = $false
         $KeySyncSummary = "未变（容器运行中，.env env 引用已生效，无锁冲突）"
         Write-Host "网关运行中且 .env Key 指纹未变，跳过离线同步（零停机、无锁冲突）。"
@@ -587,6 +588,20 @@ try:
         print("[SIDEBAR] 已自动启用 chatCompletions 接口（gateway.http.endpoints.chatCompletions.enabled=true）")
 except Exception as ex:
     print(f"[SIDEBAR] chatCompletions 启用跳过（非致命）：{ex}")
+
+# Ensure Docker browser defaults: official Chrome extension relay (profile="chrome") + Fake-IP SSRF safe (idempotent, never overwrites custom profile)
+try:
+    if not get_cfg("browser.enabled"):
+        run_cli(["config", "set", "browser.enabled", "true"])
+    if not get_cfg("browser.defaultProfile"):
+        run_cli(["config", "set", "browser.defaultProfile", "chrome"])
+        print("[BROWSER] 已设置默认浏览器配置 browser.defaultProfile=chrome（官方 OpenClaw Browser 扩展直连 18789）")
+    if not get_cfg("browser.ssrfPolicy.allowRfc2544BenchmarkRange"):
+        run_cli(["config", "set", "browser.ssrfPolicy.allowRfc2544BenchmarkRange", "true"])
+    if not get_cfg("browser.extensionRelay.allowLegacyAuth"):
+        run_cli(["config", "set", "browser.extensionRelay.allowLegacyAuth", "false"])
+except Exception as ex:
+    print(f"[BROWSER] browser 默认配置同步跳过（非致命）：{ex}")
 
 # Seed browser control protocol into workspace AGENTS.md (idempotent, never duplicates on rerun)
 AGENTS_MD = "/root/.openclaw/workspace/AGENTS.md"
