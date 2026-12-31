@@ -274,10 +274,13 @@ for m in re.finditer(r'Invoke-ProcessCapture\s+-FileName\s+"([^"]+)"\s+-Argument
     if m.group(2).count('`"') % 2 != 0:
         fail(f"Unbalanced quotes in Invoke-ProcessCapture for {m.group(1)}: {m.group(2)}")
 
-# 4. Secret scan across release files
+# 4. Secret scan across release files (including openclaw-sidebar source)
 release_files = [
     "Dockerfile", "docker-compose.yml", ".env.example", "run.ps1", "run.bat",
     "run.sh", "INSTALL.md", "README.md", "CHANGELOG.md", "REGRESSION-CHECKLIST.md",
+    "openclaw-sidebar/manifest.json", "openclaw-sidebar/background.js",
+    "openclaw-sidebar/panel/panel.js", "openclaw-sidebar/panel/index.html",
+    "openclaw-sidebar/panel/panel.css", "openclaw-sidebar/README.md",
 ]
 secret_pats = [
     (r"sk-[A-Za-z0-9]{20,}", "API key sk-..."),

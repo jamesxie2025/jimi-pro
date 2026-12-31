@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>OpenClaw Sidebar</title>
+    <link rel="stylesheet" href="panel.css" />
+  </head>
+  <body>
+    <div id="app" class="app">
+      <header class="topbar">
+        <div class="brand">
+          <div class="brand-name">OpenClaw</div>
+          <div class="status"><span id="statusDot" class="dot"></span><span id="statusText">正在检测本机网关…</span></div>
+        </div>
+        <div class="top-actions">
+          <button id="sessionsBtn" type="button" class="icon-btn" title="会话列表（与 App 同步切换）">☰</button>
+          <button id="newChatBtn" type="button" class="icon-btn" title="新对话（在网关建新会话，App 里可见）">＋</button>
+          <button id="settingsBtn" type="button" class="icon-btn" title="设置">⚙</button>
+        </div>
+      </header>
+
+      <section class="scope-bar">
+        <span id="scopeText">当前标签页：读取中…</span>
+      </section>
+
+      <main id="timeline" class="timeline">
+        <div id="welcome" class="welcome">
+          <h2>侧边栏对话窗</h2>
+          <p>这里下指令，OpenClaw 网关负责思考；默认与 OpenClaw App 是同一主会话，App 里发的消息这里能看到，这里发的任务 App 里也能接着操作。<strong>官方 OpenClaw Browser 插件</strong>负责操作网页。先确认官方插件已启用、并已共享要操作的标签页。</p>
+          <p class="muted">模型密钥只在 OpenClaw 网关里，这个插件不保存任何模型密钥。</p>
+        </div>
+      </main>
+
+      <footer class="composer-wrap">
+        <div class="composer-box">
+          <textarea id="promptInput" rows="2" placeholder="输入指令…（Enter 发送，Shift+Enter 换行）"></textarea>
+          <div class="composer-footer">
+            <label class="toggle" title="勾选时附带当前标签页链接上下文；默认关闭，仅发送纯对话文本">
+              <input id="browserTaskCheck" type="checkbox" />
+              <span>操控浏览器</span>
+            </label>
+            <div>
+              <button id="stopBtn" type="button" class="send-btn stop" hidden>■ 停止</button>
+              <button id="sendBtn" type="button" class="send-btn" title="发送">↑</button>
+            </div>
+          </div>
+        </div>
+      </footer>
+
+      <aside id="sessionsDrawer" class="drawer" hidden>
+        <div class="drawer-header">
+          <h3>会话</h3>
+          <button id="closeSessionsBtn" type="button" class="icon-btn">✕</button>
+        </div>
+        <div id="sessionsList" class="sessions-list"></div>
+        <p class="muted small">v6 走网关 WebSocket 实时通道：会话列表与 App 双向同步、新建双向可见、消息实时到达。首次使用需配对：点下方按钮连接，然后在 OpenClaw App 里批准这台设备（OpenClaw Sidebar），再点刷新。</p>
+        <div class="row">
+          <button id="wsConnectBtn" type="button" class="flat-btn">连接 / 配对网关（实时同步）</button>
+          <button id="refreshSessionsBtn" type="button" class="flat-btn">刷新会话列表</button>
+        </div>
+        <div class="row">
+          <input id="renameInput" type="text" placeholder="给当前会话改个名字" style="flex:1" />
+          <button id="renameBtn" type="button" class="flat-btn">重命名当前会话</button>
+        </div>
+        <div id="sessionsMsg" class="settings-msg"></div>
+        <details class="muted small"><summary>网关方法（诊断）</summary><p id="drawerDebug"></p></details>
+      </aside>
+
+      <aside id="settingsDrawer" class="drawer" hidden>
+        <div class="drawer-header">
+          <h3>设置</h3>
+          <button id="closeDrawerBtn" type="button" class="icon-btn">✕</button>
+        </div>
+        <div class="drawer-body">
+          <label class="field">
+            <span>OpenClaw 网关地址（仅本机）</span>
+            <input id="cfgGatewayUrl" type="text" placeholder="http://127.0.0.1:18789" />
+          </label>
+          <label class="field">
+            <span>网关令牌（只存在 Chrome 本地存储，不写入任何文件）</span>
+            <input id="cfgGatewayToken" type="password" placeholder="" autocomplete="off" />
+          </label>
+          <label class="field">
+            <span>Agent ID</span>
+            <input id="cfgAgentId" type="text" placeholder="main" />
+          </label>
+          <label class="field">
+            <span>会话 Key（默认与 App 主会话同步，两边可看可发）</span>
+            <input id="cfgSessionKey" type="text" placeholder="agent:main:main" />
+          </label>
+          <div class="row">
+            <button id="probeBtn" type="button" class="flat-btn">测试连接</button>
+            <button id="clearTokenBtn" type="button" class="flat-btn danger">清除已存令牌</button>
+          </div>
+          <div id="settingsMsg" class="settings-msg"></div>
+          <button id="saveSettingsBtn" type="button" class="primary-btn">保存设置</button>
+          <p class="muted small">令牌请直接填在这里，不要发到任何聊天里。留空保存 = 保持已存令牌不变。</p>
+        </div>
+      </aside>
+    </div>
+    <script type="module" src="panel.js"></script>
+  </body>
+</html>

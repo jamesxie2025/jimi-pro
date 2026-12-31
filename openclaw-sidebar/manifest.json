@@ -1,0 +1,51 @@
+{
+  "action": {
+    "default_icon": {
+      "128": "icons/icon128.png",
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png"
+    },
+    "default_title": "OpenClaw Sidebar (Alt+Shift+O)"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "commands": {
+    "toggle-openclaw-sidebar": {
+      "description": "Open OpenClaw Sidebar",
+      "suggested_key": {
+        "default": "Alt+Shift+O",
+        "mac": "Alt+Shift+O"
+      }
+    }
+  },
+  "description": "Sidebar chat window for OpenClaw. Browser control stays with the official OpenClaw Browser extension; no model API keys live in this extension.",
+  "host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*",
+    "ws://127.0.0.1/*",
+    "ws://localhost/*"
+  ],
+  "icons": {
+    "128": "icons/icon128.png",
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmq+AqvS/8+w8Y/MEgYz3JbMGE9VIlPho2ObZvlalIOIgAG4ID2JfU4WyUvT2eehG+It0g3Uj/ajHqWaFB0ajTXo+7W/KnB9nX+s8nusix05cTpmU2UP2oS/Ulmm4WQDVztlOz6g/qtJ53uf7VaLdeMB08d1XH5PFXpkA6GNd3cmmuEfPCWBOZemc2mUKYlQgjCoQTmw7u03t6PQeB6zKfwLO8MXwb/FElvyrNk6p3aku7jY3hIHIQQRY3NpK9HYbVxQoj8c5UsepJsuAO8PNvnalVdqatBdTKVBi9LosjmTXnQ+rLsi1hExm6XH1tEH9rjnTG9rVP9h3pN27zK0fJwIDAQAB",
+  "manifest_version": 3,
+  "minimum_chrome_version": "125",
+  "name": "OpenClaw Sidebar",
+  "permissions": [
+    "sidePanel",
+    "storage",
+    "tabs",
+    "contextMenus"
+  ],
+  "side_panel": {
+    "default_path": "panel/index.html"
+  },
+  "version": "6.1.5"
+}
