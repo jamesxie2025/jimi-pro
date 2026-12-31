@@ -214,8 +214,49 @@ if os.path.exists(panel_html_path):
     if re.search(r'<input[^>]*id="browserTaskCheck"[^>]*\bchecked\b', ph_txt):
         fail("r11 violation: browserTaskCheck in panel/index.html must default to unchecked")
 if os.path.exists(mf_path):
-    if mf.get("version") != "6.1.4":
-        fail(f"openclaw-sidebar/manifest.json version expected 6.1.4, got {mf.get('version')}")
+    if mf.get("version") != "6.1.5":
+        fail(f"openclaw-sidebar/manifest.json version expected 6.1.5, got {mf.get('version')}")
+# Verify r12 thinking/reasoning filtering in both streaming (extractVisibleText) and history (normalizeHistoryMessage) paths
+if os.path.exists(bg_js_path):
+    r12_test = r'''
+const fs = require("fs");
+const bg = fs.readFileSync(process.argv[1], "utf8");
+const mVis = bg.match(/const VISIBLE_TEXT_TYPES[\s\S]*?function extractVisibleText\([\s\S]*?\n\}/);
+const mHist = bg.match(/function normalizeHistoryMessage\([\s\S]*?\n\}/);
+const mBuild = bg.match(/function buildUserContent\([\s\S]*?\n\}/);
+if (!mVis || !mHist || !mBuild) throw new Error("Missing extractVisibleText/normalizeHistoryMessage/buildUserContent");
+const api = new Function(mVis[0] + "\n" + mHist[0] + "\n" + mBuild[0] + "\nreturn { extractVisibleText, normalizeHistoryMessage, buildUserContent };")();
+
+const mixed = [
+  { type: "thinking", thinking: "SECRET_THINK_1", text: "SECRET_THINK_2" },
+  { type: "reasoning", text: "SECRET_REASON_1" },
+  { type: "reasoning_content", text: "SECRET_REASON_2" },
+  { type: "redacted_thinking", data: "SECRET_REDACTED" },
+  { type: "text", thought: true, text: "SECRET_GEMINI_THOUGHT" },
+  { reasoning_content: "SECRET_RAW_RC" },
+  { thinking: "SECRET_RAW_TH", text: "SECRET_RAW_TH_TEXT" },
+  { type: "text", text: "VISIBLE_ANSWER" },
+];
+const streamOut = api.extractVisibleText(mixed);
+if (streamOut !== "VISIBLE_ANSWER") throw new Error("Streaming leak: " + JSON.stringify(streamOut));
+
+const histMsg = api.normalizeHistoryMessage({ role: "assistant", content: mixed });
+if (!histMsg || histMsg.text !== "VISIBLE_ANSWER") throw new Error("History leak: " + JSON.stringify(histMsg));
+
+const thinkOnlyHist = api.normalizeHistoryMessage({ role: "assistant", content: [{ type: "thinking", thinking: "ONLY_THINK" }] });
+if (thinkOnlyHist !== null) throw new Error("Think-only history should be dropped: " + JSON.stringify(thinkOnlyHist));
+
+const inlineHist = api.normalizeHistoryMessage({ role: "assistant", content: "<think>HIDDEN_CHAIN</think>FINAL_TEXT" });
+if (!inlineHist || inlineHist.text !== "FINAL_TEXT") throw new Error("Inline think tag leak: " + JSON.stringify(inlineHist));
+
+const plain = api.buildUserContent({ text: "你好", browserTask: false, tab: { title: "T", url: "https://example.com" } });
+if (plain !== "你好") throw new Error("Plain buildUserContent failed: " + plain);
+const withTab = api.buildUserContent({ text: "点一下", browserTask: true, tab: { title: "页", url: "https://example.com" } });
+if (withTab !== "[当前标签页：「页」 https://example.com]\n点一下") throw new Error("Tab buildUserContent failed: " + withTab);
+'''
+    p_r12 = subprocess.run(["node", "-e", r12_test, bg_js_path], capture_output=True, text=True)
+    if p_r12.returncode != 0:
+        fail(f"r12 thinking/reasoning filter unit test failed: {p_r12.stderr or p_r12.stdout}")
 for fname, txt in [("run.ps1", ps1_txt), ("run.sh", sh_txt)]:
     if "BEGIN_OPENCLAW_BROWSER_PROTOCOL" not in txt or "workspace/AGENTS.md" not in txt:
         fail(f"{fname} missing r11 idempotent workspace/AGENTS.md browser protocol seed")
